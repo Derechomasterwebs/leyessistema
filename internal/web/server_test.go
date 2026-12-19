@@ -119,6 +119,21 @@ func TestHandlerRegistersAllRoutesWithoutPanic(t *testing.T) {
 	if contains(body, "Ley de Cataluña Test") {
 		t.Errorf("CCAA response for andalucia must not include Ley de Cataluña Test")
 	}
+
+	// Verify Google-like direct citation jump ("art 1 rgpd")
+	_ = database.WithWriteLock(func() error {
+		_, err := database.SQL().Exec(`INSERT OR IGNORE INTO norma_alias(id_boe, alias, origen) VALUES('CELEX-32016R0679', 'rgpd', 'manual')`)
+		return err
+	})
+	reqJump := httptest.NewRequest(http.MethodGet, "/buscar?q=art+1+rgpd", nil)
+	recJump := httptest.NewRecorder()
+	h.ServeHTTP(recJump, reqJump)
+	if recJump.Code != http.StatusOK {
+		t.Fatalf("GET /buscar?q=art+1+rgpd returned %d, want 200", recJump.Code)
+	}
+	if !contains(recJump.Body.String(), "Salto directo") {
+		t.Errorf("expected Salto directo card for art 1 rgpd")
+	}
 }
 
 func contains(s, sub string) bool {

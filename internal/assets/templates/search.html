@@ -2,7 +2,7 @@
 <div class="sidebar-section-title">Filtrar búsqueda</div>
 <a href="/buscar?q={{urlquery .SearchQuery}}&ambito=all{{if .CaseDate}}&fecha={{.CaseDate}}{{end}}" class="toc-link {{if or (eq .AmbitoFilter "") (eq .AmbitoFilter "all")}}active{{end}}">Todos los ámbitos</a>
 <a href="/buscar?q={{urlquery .SearchQuery}}&ambito=estatal{{if .CaseDate}}&fecha={{.CaseDate}}{{end}}" class="toc-link {{if eq .AmbitoFilter "estatal"}}active{{end}}">Estatal</a>
-<a href="/buscar?q={{urlquery .SearchQuery}}&ambito=autonomico{{if .CaseDate}}&fecha={{.CaseDate}}{{end}}" class="toc-link {{if eq .AmbitoFilter "autonomico"}}active{{end}}">Autonómico</a>
+<a href="/buscar?q={{urlquery .SearchQuery}}&ambito=autonomico{{if .CCAAFilter}}&ccaa={{urlquery .CCAAFilter}}{{end}}{{if .CaseDate}}&fecha={{.CaseDate}}{{end}}" class="toc-link {{if eq .AmbitoFilter "autonomico"}}active{{end}}">Autonómico{{if .CCAAFilter}} ({{.CCAAFilter}}){{end}}</a>
 <a href="/buscar?q={{urlquery .SearchQuery}}&ambito=europeo{{if .CaseDate}}&fecha={{.CaseDate}}{{end}}" class="toc-link {{if eq .AmbitoFilter "europeo"}}active{{end}}">Europeo</a>
 {{end}}
 
@@ -10,9 +10,30 @@
 <section class="norma-header">
   <h1 class="norma-title">Resultados para «{{.SearchQuery}}»</h1>
   <p style="margin:0;color:var(--text-muted);font-size:0.9rem;">
-  Búsqueda ejecutada en servidor (SQLite FTS5) · {{len .Result.Normas}} normas · {{len .Result.Articulos}} artículos
-</p>
+    Búsqueda inteligente (SQLite FTS5) · {{len .Result.Normas}} normas · {{len .Result.Articulos}} artículos
+  </p>
+  <p style="margin:8px 0 0;color:var(--text-muted);font-size:0.78rem;">
+    Prueba: <a href="/buscar?q=art+1902+cc" class="search-tip-chip">art 1902 cc</a>
+    <a href="/buscar?q=%22da%C3%B1o+moral%22" class="search-tip-chip">"daño moral"</a>
+    <a href="/buscar?q=silencio+administrativo" class="search-tip-chip">silencio administrativo</a>
+    <a href="/buscar?q=rgpd" class="search-tip-chip">rgpd</a>
+  </p>
 </section>
+
+{{if .Result.DirectHit}}
+<a href="/l/{{.Result.DirectHit.IDBOE}}/{{.Result.DirectHit.BloqueSlug}}{{if .CaseDate}}?fecha={{.CaseDate}}{{end}}#art={{.Result.DirectHit.NumArt}}" class="law-card direct-hit-card" style="margin-bottom:24px;display:block;">
+  <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;margin-bottom:6px;">
+    <span class="tag vigente">⚡ Salto directo</span>
+    <span style="display:flex;gap:6px;">
+      {{if .Result.DirectHit.Ambito}}<span class="tag">{{.Result.DirectHit.Ambito}}</span>{{end}}
+      <span class="tag">{{.Result.DirectHit.IDBOE}}</span>
+    </span>
+  </div>
+  <h2 style="margin:0 0 4px;font-size:1.1rem;color:var(--primary);">{{.Result.DirectHit.ArtTitulo}}</h2>
+  <div style="font-size:0.84rem;font-weight:600;color:var(--text-muted);margin-bottom:6px;">{{.Result.DirectHit.NormaTitulo}}</div>
+  {{if .Result.DirectHit.SnippetHTML}}<p style="margin:0;font-family:var(--font-legal);font-size:0.9rem;color:var(--text);line-height:1.5;">{{.Result.DirectHit.SnippetHTML}}</p>{{end}}
+</a>
+{{end}}
 
 {{if .Result.Corrections}}
 <div style="margin-bottom:16px;padding:10px 14px;border-radius:8px;background:var(--primary-soft);font-size:0.88rem;">

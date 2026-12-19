@@ -72,11 +72,12 @@ type Correction struct {
 	Corrected string `json:"corrected"`
 }
 
-// GlobalResult bundles norms, articles, Supreme Court notes and sentencias.
+// GlobalResult bundles direct citation jump, norms, articles, Supreme Court notes and sentencias.
 type GlobalResult struct {
 	Query       string         `json:"query"`
 	Terms       []string       `json:"terms"`
 	Corrections []Correction   `json:"corrections"`
+	DirectHit   *ArticleHit    `json:"directHit,omitempty"`
 	Normas      []NormHit      `json:"normas"`
 	Articulos   []ArticleHit   `json:"articulos"`
 	Juris       []JurisHit     `json:"jurisprudencia"`
@@ -94,9 +95,22 @@ func NewService(database *db.DB) *Service {
 }
 
 var rxPrefixArt = regexp.MustCompile(`(?i)^(?:art(?:[íi]culo|\.?)\s*)`)
+var rxQuotedPhrase = regexp.MustCompile(`"([^"]+)"`)
+var rxCitationArtFirst = regexp.MustCompile(`(?i)^(?:art(?:[íi]culo|\.?)\s*)(\d+(?:\s*(?:bis|ter|quater|quinquies|sexies|septies|octies|nonies|decies))?)\s+(?:de\s+(?:la|el|las|los)\s+)?(.+)$`)
+var rxCitationLawFirst = regexp.MustCompile(`(?i)^(.+?)\s+art(?:[íi]culo|\.?)\s*(\d+(?:\s*(?:bis|ter|quater|quinquies|sexies|septies|octies|nonies|decies))?)$`)
+var rxCitationNumFirst = regexp.MustCompile(`(?i)^(\d+(?:\s*(?:bis|ter|quater))?)\s+(?:del?\s+|de\s+la\s+)?([a-záéíóúüñ]{2,}(?:\s+[a-záéíóúüñ]+){0,3})$`)
 
-// Global searches norms (alias/ID/title/FTS5), articles (FTS5 + bm25) and
-// Supreme Court notes (FTS5).
+var spanishStopwords = map[string]bool{
+	"de": true, "del": true, "la": true, "las": true, "el": true, "los": true,
+	"en": true, "al": true, "por": true, "para": true, "con": true, "sin": true,
+	"que": true, "un": true, "una": true, "unos": true, "unas": true, "se": true,
+	"su": true, "sus": true, "es": true, "son": true, "o": true, "y": true,
+	"lo": true, "le": true, "les": true, "sobre": true, "entre": true, "art": true,
+	"articulo": true,
+}
+
+// Global searches direct citations ("art 1902 cc"), norms (alias/ID/title/FTS5),
+// articles (FTS5 + bm25 + quoted phrases) and Supreme Court notes (FTS5).
 func (s *Service) Global(ctx context.Context, rawQ, ambitoFilter, caseDate string, limit int) (GlobalResult, error) {
 	q := strings.TrimSpace(rawQ)
 	res := GlobalResult{Query: q}
@@ -107,18 +121,28 @@ func (s *Service) Global(ctx context.Context, rawQ, ambitoFilter, caseDate strin
 		limit = 40
 	}
 
-	rawWords := tokenizeQuery(q)
-	res.Terms = rawWords
+	phrases, remainder := extractQuotedPhrases(q)
+	rawWords := tokenizeQuery(remainder)
+	res.Terms = append(append([]string{}, rawWords...), phrases...)
+
+	// 0. Instant citation jump (e.g. "art 1902 cc", "artículo 14 ce", "rgpd art 6")
+	if hit := s.resolveDirectCitation(ctx, q, ambitoFilter, caseDate); hit != nil {
+		res.DirectHit = hit
+	}
 
 	// 1. Match norms (alias exact/prefix, ID BOE, title LIKE)
-	res.Normas = s.searchNorms(ctx, q, rawWords, ambitoFilter, caseDate, 12)
+	normQuery := strings.TrimSpace(remainder)
+	if normQuery == "" {
+		normQuery = q
+	}
+	res.Normas = s.searchNorms(ctx, normQuery, rawWords, ambitoFilter, caseDate, 12)
 
-	// 2. Match articles via FTS5 (prefix match)
-	ftsExpr := buildFTSQuery(rawWords)
+	// 2. Match articles via FTS5 (prefix match + exact quoted phrases)
+	ftsExpr := buildFTSQueryWithPhrases(rawWords, phrases)
 	if ftsExpr != "" {
 		res.Articulos = s.searchArticlesFTS(ctx, ftsExpr, ambitoFilter, caseDate, limit)
-		// Fuzzy fallback if no article results
-		if len(res.Articulos) == 0 && len(rawWords) > 0 {
+		// Fuzzy fallback if no article results and no quoted phrase constraint
+		if len(res.Articulos) == 0 && len(phrases) == 0 && len(rawWords) > 0 {
 			correctedWords, corrs := s.fuzzyCorrectTerms(ctx, rawWords)
 			if len(corrs) > 0 {
 				res.Corrections = corrs
@@ -318,6 +342,13 @@ func (s *Service) searchNorms(ctx context.Context, rawQ string, words []string, 
 }
 
 func (s *Service) searchArticlesFTS(ctx context.Context, ftsExpr, ambitoFilter, caseDate string, limit int) []ArticleHit {
+	sqlLimit := limit * 2
+	if ambitoFilter != "" && ambitoFilter != "all" {
+		sqlLimit = limit * 8
+		if sqlLimit < 160 {
+			sqlLimit = 160
+		}
+	}
 	rows, err := s.db.SQL().QueryContext(ctx,
 		`SELECT f.id_boe, n.titulo, n.ambito, n.relevancia, n.fecha_publicacion,
 		        f.bloque_slug, f.art_slug, f.titulo,
@@ -328,7 +359,7 @@ func (s *Service) searchArticlesFTS(ctx context.Context, ftsExpr, ambitoFilter, 
 		 WHERE f.fts_articulos MATCH ?
 		 ORDER BY rank ASC
 		 LIMIT ?`,
-		ftsExpr, limit*2,
+		ftsExpr, sqlLimit,
 	)
 	if err != nil {
 		return nil
@@ -465,10 +496,10 @@ func (s *Service) fuzzyCorrectTerms(ctx context.Context, words []string) ([]stri
 		if len(w) >= 8 {
 			maxDist = 2
 		}
-		// Query FTS5 vocab or fallback safely
+		// Query FTS5 vocab or fallback safely (use \xff to include trailing z/accented tokens)
 		rows, err := s.db.SQL().QueryContext(ctx,
 			`SELECT term, doc FROM fts_articulos_vocab WHERE term >= ? AND term < ? ORDER BY doc DESC LIMIT 400`,
-			prefix, prefix+"z",
+			prefix, prefix+"\xff",
 		)
 		if err != nil {
 			continue
@@ -498,25 +529,121 @@ func (s *Service) fuzzyCorrectTerms(ctx context.Context, words []string) ([]stri
 	return corrected, corrs
 }
 
+func (s *Service) resolveDirectCitation(ctx context.Context, rawQ, ambitoFilter, caseDate string) *ArticleHit {
+	q := strings.TrimSpace(rawQ)
+	var numRaw, lawRef string
+	switch {
+	case rxCitationArtFirst.MatchString(q):
+		m := rxCitationArtFirst.FindStringSubmatch(q)
+		numRaw, lawRef = m[1], m[2]
+	case rxCitationLawFirst.MatchString(q):
+		m := rxCitationLawFirst.FindStringSubmatch(q)
+		lawRef, numRaw = m[1], m[2]
+	case rxCitationNumFirst.MatchString(q):
+		m := rxCitationNumFirst.FindStringSubmatch(q)
+		numRaw, lawRef = m[1], m[2]
+	default:
+		return nil
+	}
+	numClean := strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(numRaw))), "-")
+	lawRef = strings.TrimSpace(lawRef)
+	if numClean == "" || len(lawRef) < 2 {
+		return nil
+	}
+	lawWords := tokenizeQuery(lawRef)
+	norms := s.searchNorms(ctx, lawRef, lawWords, ambitoFilter, caseDate, 3)
+	if len(norms) == 0 {
+		return nil
+	}
+	artSlug := "art-" + numClean
+	for _, n := range norms {
+		var bSlug, slug, tit, md string
+		err := s.db.SQL().QueryRowContext(ctx,
+			`SELECT bloque_slug, slug, titulo, markdown_vigente
+			 FROM articulos
+			 WHERE id_boe = ? AND (LOWER(slug) = ? OR LOWER(slug) LIKE ?)
+			 ORDER BY CASE WHEN LOWER(slug) = ? THEN 0 ELSE 1 END, orden ASC
+			 LIMIT 1`,
+			n.IDBOE, artSlug, artSlug+"-%", artSlug,
+		).Scan(&bSlug, &slug, &tit, &md)
+		if err != nil {
+			continue
+		}
+		snip := strings.TrimSpace(md)
+		snip = strings.ReplaceAll(snip, "\n", " ")
+		runes := []rune(snip)
+		if len(runes) > 240 {
+			snip = string(runes[:240]) + "…"
+		}
+		return &ArticleHit{
+			IDBOE:       n.IDBOE,
+			NormaTitulo: n.Titulo,
+			Ambito:      n.Ambito,
+			BloqueSlug:  bSlug,
+			ArtSlug:     slug,
+			ArtTitulo:   tit,
+			SnippetHTML: template.HTML(html.EscapeString(snip)),
+			NumArt:      strings.TrimPrefix(slug, "art-"),
+			Score:       999,
+		}
+	}
+	return nil
+}
+
+func extractQuotedPhrases(q string) ([]string, string) {
+	var phrases []string
+	matches := rxQuotedPhrase.FindAllStringSubmatch(q, -1)
+	for _, m := range matches {
+		p := strings.TrimSpace(m[1])
+		// Normalize words inside the phrase safely for FTS5
+		var clean []string
+		for _, tok := range strings.Fields(p) {
+			n := boe.NormalizeToken(tok)
+			if n != "" {
+				clean = append(clean, n)
+			}
+		}
+		if len(clean) > 0 {
+			phrases = append(phrases, strings.Join(clean, " "))
+		}
+	}
+	rem := rxQuotedPhrase.ReplaceAllString(q, " ")
+	return phrases, rem
+}
+
 func tokenizeQuery(q string) []string {
 	parts := strings.Fields(q)
-	var out []string
+	var filtered []string
+	var fallback []string
 	seen := map[string]bool{}
 	for _, p := range parts {
 		tok := boe.NormalizeToken(p)
-		if len(tok) >= 2 && !seen[tok] {
-			seen[tok] = true
-			out = append(out, tok)
+		if len(tok) < 2 || seen[tok] {
+			continue
 		}
-		if len(out) >= 8 {
-			break
+		seen[tok] = true
+		if len(fallback) < 8 {
+			fallback = append(fallback, tok)
+		}
+		if !spanishStopwords[tok] && len(filtered) < 8 {
+			filtered = append(filtered, tok)
 		}
 	}
-	return out
+	if len(filtered) > 0 {
+		return filtered
+	}
+	return fallback
 }
 
 func buildFTSQuery(words []string) string {
+	return buildFTSQueryWithPhrases(words, nil)
+}
+
+func buildFTSQueryWithPhrases(words, phrases []string) string {
 	var parts []string
+	for _, p := range phrases {
+		parts = append(parts, `"`+strings.ReplaceAll(p, `"`, "")+`"`)
+	}
 	for _, w := range words {
 		if len(w) >= 3 {
 			parts = append(parts, w+"*")

@@ -27,3 +27,21 @@ func TestMatchAmbitoCCAA(t *testing.T) {
 		}
 	}
 }
+
+func TestSmartQueryHelpers(t *testing.T) {
+	phrases, rem := extractQuotedPhrases(`"daño moral" en el codigo civil`)
+	if len(phrases) != 1 || phrases[0] != "dano moral" {
+		t.Fatalf("unexpected phrases: %#v", phrases)
+	}
+	words := tokenizeQuery(rem)
+	// Stopwords "en" and "el" must be filtered out
+	if len(words) != 2 || words[0] != "codigo" || words[1] != "civil" {
+		t.Fatalf("unexpected tokens: %#v", words)
+	}
+	fts := buildFTSQueryWithPhrases(words, phrases)
+	want := `"dano moral" AND codigo* AND civil*`
+	if fts != want {
+		t.Fatalf("buildFTSQueryWithPhrases = %q, want %q", fts, want)
+	}
+}
+

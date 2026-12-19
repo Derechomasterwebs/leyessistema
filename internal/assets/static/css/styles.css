@@ -1036,5 +1036,96 @@ mark { background: var(--highlight); color: inherit; padding: 0 2px; border-radi
     width: calc(100vw - 24px);
     justify-content: space-between;
   }
+  #ccaa-select {
+    max-width: 140px;
+  }
 }
+
+/* Google-style live search autocomplete & direct citation jump */
+.search-dropdown {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
+  max-height: 70vh;
+  overflow-y: auto;
+  z-index: 1200;
+  padding: 6px;
+}
+.search-dd-section {
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  padding: 8px 10px 4px;
+}
+.search-dd-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  text-decoration: none;
+  color: var(--text);
+  font-size: 0.85rem;
+  line-height: 1.35;
+}
+.search-dd-item span {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.search-dd-item mark {
+  background: var(--primary-soft);
+  color: var(--primary);
+  padding: 0 2px;
+  border-radius: 3px;
+}
+.search-dd-item:hover,
+.search-dd-item.active {
+  background: var(--primary-soft);
+}
+.search-dd-direct {
+  border: 1px solid var(--primary);
+  background: var(--primary-soft);
+}
+.search-dd-all {
+  margin-top: 4px;
+  border-top: 1px solid var(--border);
+  color: var(--primary);
+  font-weight: 600;
+  text-align: center;
+}
+.search-dd-empty {
+  padding: 12px;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+  text-align: center;
+}
+.direct-hit-card {
+  border-color: var(--primary);
+  background: linear-gradient(135deg, var(--primary-soft) 0%, var(--surface) 60%);
+}
+.search-tip-chip {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 99px;
+  text-decoration: none;
+  color: var(--primary);
+  background: var(--surface-alt);
+}
+.search-tip-chip:hover {
+  border-color: var(--primary);
+}
+
 

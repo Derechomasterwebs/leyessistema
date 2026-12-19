@@ -208,12 +208,120 @@
       });
     }
 
-    // Save search query into local history when submitting /buscar
+    // Save search query, preserve active filters, and power live autocomplete ("Google de leyes")
     const globalSearchForm = document.getElementById("global-search-form");
     const globalSearchInput = document.getElementById("global-search");
+    const getScopeParams = () => {
+      const p = new URLSearchParams();
+      const amb = ambitoSelect ? ambitoSelect.value : new URL(window.location.href).searchParams.get("ambito");
+      const ccaa = ccaaSelect ? ccaaSelect.value : new URL(window.location.href).searchParams.get("ccaa");
+      const fecha = getCaseDate();
+      if (amb && amb !== "all") p.set("ambito", amb);
+      if (amb === "autonomico" && ccaa) p.set("ccaa", ccaa);
+      if (fecha) p.set("fecha", fecha);
+      return p;
+    };
     if (globalSearchForm && globalSearchInput) {
+      globalSearchForm.style.position = "relative";
       globalSearchForm.addEventListener("submit", () => {
         saveSearchHistory(globalSearchInput.value);
+        globalSearchForm.querySelectorAll("input.lex-hidden-filter").forEach((el) => el.remove());
+        getScopeParams().forEach((val, key) => {
+          const h = document.createElement("input");
+          h.type = "hidden";
+          h.name = key;
+          h.value = val;
+          h.className = "lex-hidden-filter";
+          globalSearchForm.appendChild(h);
+        });
+      });
+
+      const dropdown = document.createElement("div");
+      dropdown.id = "global-search-dropdown";
+      dropdown.className = "search-dropdown";
+      dropdown.hidden = true;
+      dropdown.setAttribute("role", "listbox");
+      globalSearchForm.appendChild(dropdown);
+
+      let ddTimer = null;
+      let ddAbort = null;
+      let activeIdx = -1;
+      const getItems = () => Array.from(dropdown.querySelectorAll("a.search-dd-item"));
+      const closeDD = () => { dropdown.hidden = true; activeIdx = -1; };
+      const setActive = (idx) => {
+        const items = getItems();
+        if (!items.length) return;
+        activeIdx = ((idx % items.length) + items.length) % items.length;
+        items.forEach((el, i) => el.classList.toggle("active", i === activeIdx));
+      };
+
+      const renderDD = (q, data) => {
+        const scope = getScopeParams();
+        const qsSuffix = scope.toString() ? `&${scope.toString()}` : "";
+        const fechaSuffix = scope.get("fecha") ? `?fecha=${encodeURIComponent(scope.get("fecha"))}` : "";
+        const parts = [];
+        if (data.directHit) {
+          const d = data.directHit;
+          const href = `/l/${encodeURIComponent(d.idBoe)}/${encodeURIComponent(d.bloqueSlug)}${fechaSuffix}#art=${encodeURIComponent(d.numArt)}`;
+          parts.push(`<div class="search-dd-section">⚡ Salto directo</div>`);
+          parts.push(`<a role="option" class="search-dd-item search-dd-direct" href="${href}"><strong>${escapeHtml(d.artTitulo)}</strong><span>${escapeHtml(d.normaTitulo)} · ${escapeHtml(d.idBoe)}</span></a>`);
+        }
+        const normas = (data.normas || []).slice(0, 4);
+        if (normas.length) {
+          parts.push(`<div class="search-dd-section">Normas</div>`);
+          normas.forEach((n) => {
+            parts.push(`<a role="option" class="search-dd-item" href="/l/${encodeURIComponent(n.idBoe)}/title1${fechaSuffix}"><strong>${escapeHtml(n.titulo)}</strong><span>${escapeHtml(n.idBoe)}${n.ambito ? " · " + escapeHtml(n.ambito) : ""}</span></a>`);
+          });
+        }
+        const arts = (data.articulos || []).slice(0, 4);
+        if (arts.length) {
+          parts.push(`<div class="search-dd-section">Artículos</div>`);
+          arts.forEach((a) => {
+            const href = `/l/${encodeURIComponent(a.idBoe)}/${encodeURIComponent(a.bloqueSlug)}?q=${encodeURIComponent(q)}${scope.get("fecha") ? "&fecha=" + encodeURIComponent(scope.get("fecha")) : ""}#art=${encodeURIComponent(a.numArt)}`;
+            parts.push(`<a role="option" class="search-dd-item" href="${href}"><strong>${escapeHtml(a.artTitulo)} <em style="font-weight:400;color:var(--text-muted);">— ${escapeHtml(a.normaTitulo)}</em></strong><span>${a.snippetHtml || ""}</span></a>`);
+          });
+        }
+        if (!parts.length) {
+          parts.push(`<div class="search-dd-empty">Sin coincidencias rápidas. Pulsa Enter para búsqueda completa.</div>`);
+        } else {
+          parts.push(`<a role="option" class="search-dd-item search-dd-all" href="/buscar?q=${encodeURIComponent(q)}${qsSuffix}">Ver todos los resultados para «${escapeHtml(q)}» →</a>`);
+        }
+        dropdown.innerHTML = parts.join("");
+        dropdown.hidden = false;
+        activeIdx = -1;
+      };
+
+      globalSearchInput.addEventListener("input", () => {
+        clearTimeout(ddTimer);
+        const q = globalSearchInput.value.trim();
+        if (q.length < 2) { closeDD(); return; }
+        ddTimer = setTimeout(async () => {
+          if (ddAbort) ddAbort.abort();
+          ddAbort = new AbortController();
+          try {
+            const p = getScopeParams();
+            p.set("q", q);
+            p.set("limit", "6");
+            const resp = await fetch(`/api/v1/buscar?${p.toString()}`, { signal: ddAbort.signal });
+            if (!resp.ok) return;
+            const data = await resp.json();
+            if (globalSearchInput.value.trim() === q) renderDD(q, data);
+          } catch {}
+        }, 160);
+      });
+
+      globalSearchInput.addEventListener("keydown", (ev) => {
+        if (dropdown.hidden) return;
+        if (ev.key === "ArrowDown") { ev.preventDefault(); setActive(activeIdx + 1); }
+        else if (ev.key === "ArrowUp") { ev.preventDefault(); setActive(activeIdx - 1); }
+        else if (ev.key === "Enter" && activeIdx >= 0) {
+          const items = getItems();
+          if (items[activeIdx]) { ev.preventDefault(); window.location.href = items[activeIdx].href; }
+        }
+      });
+
+      document.addEventListener("click", (ev) => {
+        if (!globalSearchForm.contains(ev.target)) closeDD();
       });
     }
 
@@ -227,14 +335,17 @@
       }
     }
 
-    // Keyboard shortcuts: "/" focuses search, "Esc" closes drawer or blurs
+    // Keyboard shortcuts: "/" focuses search, "Esc" closes drawer/dropdown or blurs
     document.addEventListener("keydown", (ev) => {
       const tag = (document.activeElement && document.activeElement.tagName) || "";
       if (ev.key === "/" && tag !== "INPUT" && tag !== "TEXTAREA") {
         ev.preventDefault();
         if (globalSearchInput) globalSearchInput.focus();
       } else if (ev.key === "Escape") {
-        if (drawer && !drawer.hidden) {
+        const dd = document.getElementById("global-search-dropdown");
+        if (dd && !dd.hidden) {
+          dd.hidden = true;
+        } else if (drawer && !drawer.hidden) {
           drawer.hidden = true;
         } else if (globalSearchInput && document.activeElement === globalSearchInput) {
           globalSearchInput.blur();
