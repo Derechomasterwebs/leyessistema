@@ -22,6 +22,13 @@ from datetime import datetime
 from typing import Any, Optional
 
 import requests
+
+# Usar el Chromium instalado junto al script si existe (evita fallos cuando
+# install.sh se ejecutó con sudo y el servicio corre como usuario leyesserver).
+_LOCAL_BROWSERS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ms-playwright")
+if os.path.isdir(_LOCAL_BROWSERS):
+    os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", _LOCAL_BROWSERS)
+
 from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeout
 
 CENDOJ_SEARCH_URL = os.environ.get(

@@ -55,6 +55,8 @@ fi
 chmod 755 "$INSTALL_DIR/crawler.py"
 
 echo "[3/4] Creando entorno virtual e instalando Playwright + Chromium (puede tardar un par de minutos)..."
+export PLAYWRIGHT_BROWSERS_PATH="$INSTALL_DIR/ms-playwright"
+mkdir -p "$PLAYWRIGHT_BROWSERS_PATH"
 python3 -m venv "$INSTALL_DIR/venv"
 "$INSTALL_DIR/venv/bin/pip" install --quiet --upgrade pip
 "$INSTALL_DIR/venv/bin/pip" install --quiet -r "$INSTALL_DIR/requirements.txt"
