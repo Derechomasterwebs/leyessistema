@@ -36,7 +36,8 @@ func (s *Server) requireAdminJSON(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (s *Server) handleCendojNext(w http.ResponseWriter, r *http.Request) {
-	task, err := s.cendoj.NextTask(r.Context(), time.Now())
+	ignoreQuota := r.URL.Query().Get("ignore_quota") == "1" || r.URL.Query().Get("client") == "edge"
+	task, err := s.cendoj.NextTaskWithOpts(r.Context(), time.Now(), ignoreQuota)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return

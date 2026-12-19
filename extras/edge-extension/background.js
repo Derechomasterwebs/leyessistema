@@ -7,6 +7,7 @@
 
 const CENDOJ_SEARCH_URL = "https://www.poderjudicial.es/search/indexAN.jsp";
 const ALARM_NAME = "leyesserver_autopilot_tick";
+const BATCH_SIZE = 100;
 
 let apBusy = false;
 let apStopRequested = false;
@@ -27,6 +28,7 @@ async function getSession() {
     "autopilotFecha",
     "autopilotPage",
     "autopilotUploaded",
+    "autopilotBatchTarget",
     "autopilotSkipped",
     "autopilotErrors",
     "autopilotFound",
@@ -112,12 +114,12 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name !== ALARM_NAME) return;
   const s = await getSession();
   if (!s.autopilotEnabled || !s.token || !s.serverUrl) return;
-  if (s.autopilotState === "paused_captcha" || apBusy) return;
+  if (s.autopilotState === "paused_captcha" || s.autopilotState === "paused_limit" || apBusy) return;
   runAutopilotCycle(false).catch(() => {});
 });
 
 async function apiNextTask(serverUrl, token) {
-  const res = await fetch(`${serverUrl}/api/v1/internal/cendoj/next`, {
+  const res = await fetch(`${serverUrl}/api/v1/internal/cendoj/next?client=edge`, {
     headers: authHeaders(token),
   });
   const data = await res.json().catch(() => ({}));
@@ -262,10 +264,10 @@ async function runAutopilotCycle(isResume = false) {
     let fecha = s.autopilotFecha || "";
     let pageNum = Number(s.autopilotPage) || 1;
     let uploaded = Number(s.autopilotUploaded) || 0;
+    let batchTarget = Number(s.autopilotBatchTarget) || BATCH_SIZE;
     let skipped = Number(s.autopilotSkipped) || 0;
     let errors = Number(s.autopilotErrors) || 0;
     let found = Number(s.autopilotFound) || 0;
-    let remaining = Number(s.autopilotRemaining) || 50;
     let delayMin = Number(s.delayMinSec) || 4;
     let delayMax = Number(s.delayMaxSec) || 8;
 
@@ -280,12 +282,12 @@ async function runAutopilotCycle(isResume = false) {
         return;
       }
       fecha = task.fecha;
-      pageNum = 1;
+      pageNum = Math.max(1, Number(task.ultimaPagina) || 1);
       uploaded = 0;
+      batchTarget = BATCH_SIZE;
       skipped = 0;
       errors = 0;
       found = 0;
-      remaining = Number(task.remainingToday) || 50;
       delayMin = Number(task.delayMinSec) || 4;
       delayMax = Number(task.delayMaxSec) || 8;
       await setAutopilot({
@@ -295,10 +297,10 @@ async function runAutopilotCycle(isResume = false) {
         autopilotFecha: fecha,
         autopilotPage: pageNum,
         autopilotUploaded: uploaded,
+        autopilotBatchTarget: batchTarget,
         autopilotSkipped: skipped,
         autopilotErrors: errors,
         autopilotFound: found,
-        autopilotRemaining: remaining,
       });
     }
 
@@ -340,7 +342,7 @@ async function runAutopilotCycle(isResume = false) {
     }
 
     // Bucle de páginas de resultados dentro de la ventana dedicada.
-    while (!apStopRequested && uploaded < remaining) {
+    while (!apStopRequested && uploaded < batchTarget) {
       const scan = await execInTab(tabId, () => window.__leyesserverCendoj.scanPdfLinks());
       if (scan && scan.blocked) {
         await pauseForCaptcha(windowId, scan.error);
@@ -379,7 +381,7 @@ async function runAutopilotCycle(isResume = false) {
       const pending = items.filter((it) => !skipSet.has(it.key));
 
       for (let i = 0; i < pending.length; i++) {
-        if (apStopRequested || uploaded >= remaining) break;
+        if (apStopRequested || uploaded >= batchTarget) break;
         const it = pending[i];
         await setAutopilot({
           autopilotState: "working",
@@ -388,7 +390,7 @@ async function runAutopilotCycle(isResume = false) {
           autopilotErrors: errors,
           autopilotFound: found,
           autopilotPage: pageNum,
-          autopilotMessage: `${fecha} pág. ${pageNum}: subiendo ${i + 1}/${pending.length} (omitidas ${skipped})…`,
+          autopilotMessage: `${fecha} pág. ${pageNum}: subiendo ${i + 1}/${pending.length} (tanda ${uploaded}/${batchTarget}, omitidas ${skipped})…`,
         });
         try {
           await apiUploadPdfUrl(s.serverUrl, s.token, it.url, it.filename);
@@ -400,7 +402,7 @@ async function runAutopilotCycle(isResume = false) {
             autopilotMessage: `Aviso en ${it.filename}: ${err?.message || err}`,
           });
         }
-        if (i < pending.length - 1 && !apStopRequested && uploaded < remaining) {
+        if (i < pending.length - 1 && !apStopRequested && uploaded < batchTarget) {
           await sleepRandom(delayMin, delayMax);
         }
       }
@@ -413,13 +415,14 @@ async function runAutopilotCycle(isResume = false) {
         ultimaPagina: pageNum,
       });
 
-      if (uploaded >= remaining) {
+      if (uploaded >= batchTarget) {
+        setKeepAwake(false);
         await setAutopilot({
-          autopilotState: "idle",
+          autopilotState: "paused_limit",
           autopilotUploaded: uploaded,
           autopilotSkipped: skipped,
           autopilotErrors: errors,
-          autopilotMessage: `Cuota diaria alcanzada en ${fecha} (${uploaded} subidas, ${skipped} omitidas).`,
+          autopilotMessage: `Lote completado (${uploaded} subidas, ${skipped} omitidas en ${fecha}). ¿Sigo (+${BATCH_SIZE}) o paro?`,
         });
         return;
       }
@@ -446,12 +449,16 @@ async function runAutopilotCycle(isResume = false) {
       return;
     }
 
+    // Si hubo errores en este día, NO lo damos por completado para que el servidor
+    // lo recupere más tarde en lugar de descartarlo.
+    const finalEstado = errors > 0 ? "error" : "completado";
     await apiReportProgress(s.serverUrl, s.token, {
       fecha,
-      estado: "completado",
+      estado: finalEstado,
       totalEncontradas: found,
       totalDescargadas: uploaded,
       ultimaPagina: pageNum,
+      error: errors > 0 ? `${errors} error(es) durante la subida; día conservado para reintento` : "",
     });
     await setAutopilot({
       autopilotState: "idle",
@@ -459,7 +466,10 @@ async function runAutopilotCycle(isResume = false) {
       autopilotUploaded: uploaded,
       autopilotSkipped: skipped,
       autopilotErrors: errors,
-      autopilotMessage: `${fecha} completado: ${uploaded} subidas, ${skipped} omitidas, ${errors} errores.`,
+      autopilotMessage:
+        errors > 0
+          ? `${fecha}: ${uploaded} subidas, ${skipped} omitidas, ${errors} errores (se reintentará).`
+          : `${fecha} completado: ${uploaded} subidas, ${skipped} omitidas.`,
     });
     try {
       await chrome.windows.remove(windowId);
@@ -497,6 +507,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         await setAutopilot({
           autopilotEnabled: true,
           autopilotState: "checking",
+          autopilotBatchTarget: BATCH_SIZE,
           autopilotMessage: "Iniciando autopiloto en ventana dedicada…",
         });
         chrome.alarms.create(ALARM_NAME, { periodInMinutes: 5 });
@@ -506,11 +517,17 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       }
 
       if (msg.type === "AUTOPILOT_RESUME") {
-        await setAutopilot({
+        const s = await getSession();
+        const patch = {
           autopilotEnabled: true,
           autopilotState: "working",
           autopilotMessage: "Reanudando en la ventana dedicada…",
-        });
+        };
+        if (s.autopilotState === "paused_limit") {
+          patch.autopilotBatchTarget = (Number(s.autopilotBatchTarget) || BATCH_SIZE) + BATCH_SIZE;
+          patch.autopilotMessage = `Continuando hasta ${patch.autopilotBatchTarget} sentencias…`;
+        }
+        await setAutopilot(patch);
         chrome.alarms.create(ALARM_NAME, { periodInMinutes: 5 });
         runAutopilotCycle(true).catch(() => {});
         sendResponse({ ok: true });

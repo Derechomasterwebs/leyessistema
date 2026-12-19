@@ -45,6 +45,13 @@ function renderAutopilot(s) {
   if (state === "paused_captcha") {
     badge.textContent = "Pausado";
     badge.className = "badge warn";
+    btnResume.textContent = "▶ Seguir (verificación resuelta)";
+    btnResume.classList.remove("hidden");
+    btnStop.classList.remove("hidden");
+  } else if (state === "paused_limit") {
+    badge.textContent = "¿Sigo?";
+    badge.className = "badge warn";
+    btnResume.textContent = "▶ Seguir (+100 más)";
     btnResume.classList.remove("hidden");
     btnStop.classList.remove("hidden");
   } else if (state === "working" || state === "checking") {

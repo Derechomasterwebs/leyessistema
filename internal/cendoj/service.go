@@ -277,14 +277,22 @@ func (s *Service) RecordIngested(ctx context.Context, now time.Time) {
 }
 
 // NextTask checks enabled/paused/resource/budget guards, seeds missing recent
-// days up to hoy - lag_days, prioritizes the newest pending day, and steps
-// backward into historical dates only when recent days are caught up.
+// days up to hoy - lag_days, prioritizes the newest unfinished day (including
+// prior errors/pauses so no day is ever silently discarded), and steps backward
+// into historical dates only when recent days are completed.
 func (s *Service) NextTask(ctx context.Context, now time.Time) (Task, error) {
+	return s.NextTaskWithOpts(ctx, now, false)
+}
+
+// NextTaskWithOpts behaves like NextTask, optionally ignoring the unattended
+// daily quota (used by the user-supervised Edge extension which prompts every
+// 100 rulings with "Seguir / Parar").
+func (s *Service) NextTaskWithOpts(ctx context.Context, now time.Time, ignoreQuota bool) (Task, error) {
 	cfg := s.LoadConfig(ctx)
-	if !cfg.Enabled {
+	if !cfg.Enabled && !ignoreQuota {
 		return Task{Active: false, Reason: "desactivado"}, nil
 	}
-	if cfg.Paused {
+	if cfg.Paused && !ignoreQuota {
 		reason := "pausado"
 		if cfg.PauseReason != "" {
 			reason = "pausado: " + cfg.PauseReason
@@ -292,21 +300,26 @@ func (s *Service) NextTask(ctx context.Context, now time.Time) (Task, error) {
 		return Task{Active: false, Reason: reason}, nil
 	}
 
-	ok, fitReason, _ := CheckFit(s.diskPath, cfg.MinFreeRAMMB, cfg.MinFreeDiskMB)
-	if !ok {
-		_ = s.db.SetConfig(ctx, cfgPrefix+"last_skip_reason", fitReason)
-		_ = s.db.SetConfig(ctx, cfgPrefix+"last_skip_at", now.UTC().Format(time.RFC3339))
-		return Task{Active: false, Reason: "recursos_insuficientes: " + fitReason}, nil
+	if !ignoreQuota {
+		ok, fitReason, _ := CheckFit(s.diskPath, cfg.MinFreeRAMMB, cfg.MinFreeDiskMB)
+		if !ok {
+			_ = s.db.SetConfig(ctx, cfgPrefix+"last_skip_reason", fitReason)
+			_ = s.db.SetConfig(ctx, cfgPrefix+"last_skip_at", now.UTC().Format(time.RFC3339))
+			return Task{Active: false, Reason: "recursos_insuficientes: " + fitReason}, nil
+		}
 	}
 
-	today := now.Format("2006-01-02")
-	usedToday := 0
-	if cfg.IngestedTodayDate == today {
-		usedToday = cfg.IngestedToday
-	}
-	remaining := cfg.MaxPerDay - usedToday
-	if remaining <= 0 {
-		return Task{Active: false, Reason: "cuota_diaria_alcanzada"}, nil
+	remaining := 100
+	if !ignoreQuota {
+		today := now.Format("2006-01-02")
+		usedToday := 0
+		if cfg.IngestedTodayDate == today {
+			usedToday = cfg.IngestedToday
+		}
+		remaining = cfg.MaxPerDay - usedToday
+		if remaining <= 0 {
+			return Task{Active: false, Reason: "cuota_diaria_alcanzada"}, nil
+		}
 	}
 
 	cutoff := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).AddDate(0, 0, -cfg.LagDays)
@@ -314,11 +327,14 @@ func (s *Service) NextTask(ctx context.Context, now time.Time) (Task, error) {
 		return Task{}, err
 	}
 
+	// Only 'completado' and 'sin_resultados' are treated as already checked.
+	// Any prior 'error', 'pausado', or 'omitido_recursos' day is automatically
+	// recovered and resumed from ultima_pagina so no day is discarded.
 	var fecha string
 	var ultimaPag int
 	err := s.db.SQL().QueryRowContext(ctx,
 		`SELECT fecha, ultima_pagina FROM cendoj_crawler_state
-		 WHERE estado IN ('pendiente', 'en_curso')
+		 WHERE estado NOT IN ('completado', 'sin_resultados')
 		 ORDER BY fecha DESC LIMIT 1`,
 	).Scan(&fecha, &ultimaPag)
 

@@ -140,3 +140,32 @@ func TestForceDate(t *testing.T) {
 		t.Fatalf("expected error on invalid date")
 	}
 }
+
+func TestErroredDaysAreRecoveredNotDiscarded(t *testing.T) {
+	svc, _ := openTestService(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+
+	cfg := svc.LoadConfig(ctx)
+	cfg.Enabled = true
+	cfg.MinFreeRAMMB = 0
+	cfg.MinFreeDiskMB = 0
+	if err := svc.SaveConfig(ctx, cfg); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+
+	if err := svc.RecordProgress(ctx, ProgressUpdate{
+		Fecha: "2026-12-05", Estado: "error", UltimaPagina: 2, Error: "timeout temporal",
+	}); err != nil {
+		t.Fatalf("RecordProgress: %v", err)
+	}
+
+	task, err := svc.NextTaskWithOpts(ctx, now, true)
+	if err != nil {
+		t.Fatalf("NextTaskWithOpts: %v", err)
+	}
+	if !task.Active || task.Fecha != "2026-12-05" || task.UltimaPagina != 2 {
+		t.Fatalf("expected errored day 2026-12-05 resumed at page 2, got %+v", task)
+	}
+}
+
