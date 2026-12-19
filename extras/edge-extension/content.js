@@ -67,7 +67,23 @@
     return `${m[3]}/${m[2]}/${m[1]}`;
   }
 
-  function fillDateInputs(isoDate) {
+  async function typeSequentially(el, value) {
+    el.focus();
+    el.value = "";
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    for (const ch of String(value)) {
+      el.dispatchEvent(new KeyboardEvent("keydown", { key: ch, bubbles: true }));
+      el.dispatchEvent(new KeyboardEvent("keypress", { key: ch, bubbles: true }));
+      el.value += ch;
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new KeyboardEvent("keyup", { key: ch, bubbles: true }));
+      await new Promise((r) => setTimeout(r, 45));
+    }
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    el.blur();
+  }
+
+  async function fillDateInputs(isoDate) {
     const es = isoToSpanish(isoDate);
     const fromSel = "input[name*='FECHADESDE'], #FECHADESDE, input[id*='fechaDesde']";
     const toSel = "input[name*='FECHAHASTA'], #FECHAHASTA, input[id*='fechaHasta']";
@@ -76,12 +92,8 @@
     if (!fromEl || !toEl) {
       return { ok: false, error: "No se encontraron los campos de fecha en esta pestaña." };
     }
-    for (const el of [fromEl, toEl]) {
-      el.focus();
-      el.value = es;
-      el.dispatchEvent(new Event("input", { bubbles: true }));
-      el.dispatchEvent(new Event("change", { bubbles: true }));
-    }
+    await typeSequentially(fromEl, es);
+    await typeSequentially(toEl, es);
     return { ok: true, fechaEs: es };
   }
 
@@ -146,12 +158,19 @@
     if (blocked) {
       return { ok: false, blocked: true, error: blocked };
     }
+    const direct = document.querySelector("a[rel='next'], li.next a");
+    if (direct && isVisible(direct)) {
+      if (direct.disabled || direct.getAttribute("aria-disabled") === "true") {
+        return { ok: true, moved: false };
+      }
+      direct.click();
+      return { ok: true, moved: true };
+    }
     const candidates = Array.from(document.querySelectorAll("a, button"));
     for (const el of candidates) {
       if (!isVisible(el)) continue;
       const txt = (el.innerText || "").trim().toLowerCase();
-      const rel = (el.getAttribute("rel") || "").toLowerCase();
-      if (txt === "siguiente" || rel === "next") {
+      if (txt === "siguiente") {
         if (el.disabled || el.getAttribute("aria-disabled") === "true") {
           return { ok: true, moved: false };
         }
