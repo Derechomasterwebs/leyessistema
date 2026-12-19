@@ -166,6 +166,12 @@ jobs:
             <pre>curl -fsSL https://derechomasterwebs.github.io/leyessistema/key.gpg | sudo gpg --dearmor -o /usr/share/keyrings/leyesserver.gpg
           echo "deb [${SIGNED_LINE}] https://derechomasterwebs.github.io/leyessistema stable main" | sudo tee /etc/apt/sources.list.d/leyesserver.list
           sudo apt update &amp;&amp; sudo apt install leyesserver</pre>
+            <div class="card">
+              <strong>Sin firma GPG (no recomendado, pero útil si aún no hay clave configurada):</strong>
+              <p class="muted" style="margin:4px 0 6px;">Si el repositorio no está firmado con GPG (o <code>key.gpg</code> no existe), puedes indicarle a APT que confíe en él con <code>trusted=yes</code>:</p>
+              <pre>echo "deb [trusted=yes] https://derechomasterwebs.github.io/leyessistema stable main" | sudo tee /etc/apt/sources.list.d/leyesserver.list
+          sudo apt update &amp;&amp; sudo apt install leyesserver</pre>
+            </div>
             <p class="muted">Dependencias: <code>ca-certificates</code> y <code>poppler-utils</code> (automáticas). Recomendada: <code>weasyprint</code> para generar PDFs editoriales en servidor (si no está instalada, usa vista imprimible).</p>
 
             <h2>2. Actualizar o desinstalar</h2>
@@ -200,13 +206,22 @@ jobs:
                   <tr><td><code>sudo leyesserver alias-ia [--force]</code></td><td>Enriquece siglas jurídicas con Groq (máx. 1 vez/24h si hay <code>GROQ_API_KEY</code>).</td></tr>
                   <tr><td><code>sudo leyesserver cronicas &lt;pdf|dir&gt;</code></td><td>Procesa Crónicas TS (también subibles en <code>/admin</code>; añade <code>--completar-ia</code> para reintentar huérfanas).</td></tr>
                   <tr><td><code>sudo leyesserver sentencias &lt;pdf|carpeta&gt;</code></td><td>Indexa sentencias del Poder Judicial en FTS5 con página propia y enlaces en artículos (borra el PDF original tras extraer el texto; usa <code>--keep</code> para conservarlo).</td></tr>
+                  <tr><td><code>sudo leyesserver cendoj-setup</code></td><td>Configura <code>worker_cmd</code>, activación y programación diaria del crawler opcional CENDOJ (<code>--enable --schedule</code> o <code>--clear</code>).</td></tr>
                   <tr><td><code>sudo leyesserver backup /ruta/leyes.db</code></td><td>Crea una copia consistente en caliente de SQLite (<code>VACUUM INTO</code>).</td></tr>
                   <tr><td><code>leyesserver version</code></td><td>Muestra versión y commit instalados.</td></tr>
                 </tbody>
               </table>
             </div>
 
-            <h2>6. Rutas y variables clave</h2>
+            <h2>6. Crawler diario opcional CENDOJ (1 comando)</h2>
+            <p class="muted">Opcional y complementario a la subida manual de carpetas en <code>/admin</code>. Instala Playwright + Chromium en <code>/opt/leyesserver-cendoj</code>, configura <code>worker_cmd</code> y activa la programación diaria (<code>hoy - 14 días</code>, borrando cada PDF tras extraer el texto). Go comprueba RAM y disco libres antes de lanzarlo; si no cabe, lo omite.</p>
+            <pre># Instalar y dejar configurado de una vez
+          curl -fsSL https://raw.githubusercontent.com/Derechomasterwebs/leyessistema/main/extras/cendoj-crawler/install.sh | sudo bash
+
+          # Desinstalar por completo
+          curl -fsSL https://raw.githubusercontent.com/Derechomasterwebs/leyessistema/main/extras/cendoj-crawler/install.sh | sudo bash -s -- --uninstall</pre>
+
+            <h2>7. Rutas y variables clave</h2>
             <ul>
               <li><strong>Configuración (<code>conffile</code>):</strong> <code>/etc/leyesserver/leyesserver.env</code></li>
               <li><strong>Base de datos SQLite (WAL + FTS5 + zlib):</strong> <code>/var/lib/leyesserver/leyes.db</code></li>
@@ -224,7 +239,7 @@ jobs:
           GROQ_API_KEY=</pre>
             <p class="muted">Después de editar <code>leyesserver.env</code>, aplica cambios con <code>sudo systemctl restart leyesserver</code>.</p>
 
-            <h2>7. Proxy inverso y endpoints útiles</h2>
+            <h2>8. Proxy inverso y endpoints útiles</h2>
             <p>Apunta tu Nginx, Caddy o Cloudflare Tunnel a <code>http://127.0.0.1:8080</code>.</p>
             <ul>
               <li><code>/health</code> — estado del servicio y total de normas</li>
