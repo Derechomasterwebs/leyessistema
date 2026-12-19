@@ -17,10 +17,10 @@ import (
 	"github.com/Derechomasterwebs/leyessistema/internal/aliasia"
 	"github.com/Derechomasterwebs/leyessistema/internal/auth"
 	"github.com/Derechomasterwebs/leyessistema/internal/boe"
-	"github.com/Derechomasterwebs/leyessistema/internal/cendoj"
 	"github.com/Derechomasterwebs/leyessistema/internal/config"
 	"github.com/Derechomasterwebs/leyessistema/internal/cronicas"
 	"github.com/Derechomasterwebs/leyessistema/internal/db"
+	"github.com/Derechomasterwebs/leyessistema/internal/eurlex"
 	"github.com/Derechomasterwebs/leyessistema/internal/pdf"
 	"github.com/Derechomasterwebs/leyessistema/internal/push"
 	"github.com/Derechomasterwebs/leyessistema/internal/remisiones"
@@ -30,7 +30,7 @@ import (
 )
 
 var (
-	Version = "2.0.0-dev"
+	Version = "2.1.0-dev"
 	Commit  = "local"
 )
 
@@ -48,6 +48,8 @@ func main() {
 		cmdAccess(args)
 	case "sync":
 		cmdSync(args)
+	case "eurlex":
+		cmdEurlex(args)
 	case "audit":
 		cmdAudit(args)
 	case "gc":
@@ -58,10 +60,6 @@ func main() {
 		cmdAliasIA(args)
 	case "cronicas":
 		cmdCronicas(args)
-	case "sentencias":
-		cmdSentencias(args)
-	case "cendoj-setup":
-		cmdCendojSetup(args)
 	case "backup":
 		cmdBackup(args)
 	case "version", "--version", "-v":
@@ -84,12 +82,11 @@ Comandos disponibles:
   access list              Lista los tokens de /admin activos
   access revoke <id|all>   Revoca un token por ID o todos los activos
   sync [--full] [--limit]  Ejecuta radar + sincronización concurrente contra el BOE
+  eurlex [--limit N]       Sincroniza normativa europea (Sector 3) vía API oficial EUR-Lex CELLAR
   audit [--limit N]        Audita metadatos faltantes (vigencia/derogación/anulación)
   gc                       Ejecuta el Garbage Collector (>5 años derogadas)
   remisiones [--limit N]   Actualiza grafo bidireccional de concordancias
   alias-ia [--force]       Enriquece siglas jurídicas vía Groq (control 24h)
-  cronicas <ruta.pdf|dir>  Procesa PDFs de Crónicas del TS (sin importar los viejos)
-  cendoj-setup             Configura worker_cmd y programación del crawler CENDOJ
   backup <destino.db>      Crea una copia consistente en caliente de SQLite
   version                  Muestra la versión del binario`)
 }
@@ -126,14 +123,14 @@ func cmdServe(args []string) {
 	remSvc := remisiones.NewService(database, boeClient)
 	aliasSvc := aliasia.NewService(database, cfg)
 	cronSvc := cronicas.NewService(database, cfg)
+	eurlexSvc := eurlex.NewService(database)
 	pdfSvc := pdf.NewService(cfg.WeasyPrintBin, cfg.PDFCacheDir)
 	pushSvc := push.NewService(database, cfg.SiteURL)
-	cendojSvc := cendoj.NewService(database, authStore, cfg.DataDir, cfg.ListenAddr)
 	syncEng.SetOnLawUpdated(func(ctx context.Context, idBoe string) {
 		_ = pushSvc.NotifyLaw(ctx, idBoe)
 	})
 
-	srv, err := web.NewServer(cfg, Version, database, authStore, searchSvc, syncEng, remSvc, aliasSvc, cronSvc, pdfSvc, pushSvc, cendojSvc)
+	srv, err := web.NewServer(cfg, Version, database, authStore, searchSvc, syncEng, remSvc, aliasSvc, cronSvc, eurlexSvc, pdfSvc, pushSvc)
 	if err != nil {
 		log.Fatalf("error iniciando servidor web: %v", err)
 	}
@@ -142,9 +139,8 @@ func cmdServe(args []string) {
 	defer stop()
 
 	if cfg.EnableScheduler && cfg.SyncInterval > 0 {
-		go runScheduler(ctx, cfg, database, authStore, syncEng, remSvc, aliasSvc, pdfSvc)
+		go runScheduler(ctx, cfg, database, authStore, syncEng, remSvc, aliasSvc, eurlexSvc, pdfSvc)
 	}
-	go cendojSvc.StartScheduler(ctx)
 
 	httpServer := &http.Server{
 		Addr:              cfg.ListenAddr,
@@ -169,7 +165,7 @@ func cmdServe(args []string) {
 	_ = httpServer.Shutdown(shutdownCtx)
 }
 
-func runScheduler(ctx context.Context, cfg config.Config, database *db.DB, authStore *auth.Store, syncEng *syncpkg.Engine, remSvc *remisiones.Service, aliasSvc *aliasia.Service, pdfSvc *pdf.Service) {
+func runScheduler(ctx context.Context, cfg config.Config, database *db.DB, authStore *auth.Store, syncEng *syncpkg.Engine, remSvc *remisiones.Service, aliasSvc *aliasia.Service, eurlexSvc *eurlex.Service, pdfSvc *pdf.Service) {
 	ticker := time.NewTicker(cfg.SyncInterval)
 	defer ticker.Stop()
 	for {
@@ -183,6 +179,11 @@ func runScheduler(ctx context.Context, cfg config.Config, database *db.DB, authS
 				log.Printf("[scheduler] sync warning: %v", err)
 			} else {
 				log.Printf("[scheduler] sync OK: %s", res)
+			}
+			if res, err := eurlexSvc.Run(ctx, 20); err != nil {
+				log.Printf("[scheduler] eurlex warning: %v", err)
+			} else {
+				log.Printf("[scheduler] eurlex OK: %s", res)
 			}
 			_, _, _ = syncEng.RunAudit(ctx, cfg.AuditBatchLimit)
 			_, _ = syncEng.RunGC(ctx)
@@ -459,46 +460,20 @@ func cmdBackup(args []string) {
 	fmt.Println("Backup consistente creado en:", dest)
 }
 
-func cmdCendojSetup(args []string) {
-	fs := flag.NewFlagSet("cendoj-setup", flag.ExitOnError)
+func cmdEurlex(args []string) {
+	fs := flag.NewFlagSet("eurlex", flag.ExitOnError)
 	envFile := fs.String("env", "", "Ruta opcional a archivo .env")
-	cmdStr := fs.String("cmd", "", "Comando worker_cmd (ej. /opt/leyesserver-cendoj/venv/bin/python /opt/leyesserver-cendoj/crawler.py)")
-	enable := fs.Bool("enable", false, "Activa el crawler CENDOJ")
-	schedule := fs.Bool("schedule", false, "Activa la programación diaria automática")
-	clear := fs.Bool("clear", false, "Limpia worker_cmd y desactiva el crawler")
+	limit := fs.Int("limit", 25, "Número máximo de normas europeas recientes a consultar")
 	_ = fs.Parse(args)
 
-	cfg, database := openEnv(*envFile)
+	_, database := openEnv(*envFile)
 	defer database.Close()
-	ctx := context.Background()
-	svc := cendoj.NewService(database, nil, cfg.DataDir, cfg.ListenAddr)
-	c := svc.LoadConfig(ctx)
-
-	if *clear {
-		c.WorkerCmd = ""
-		c.Enabled = false
-		c.AutoSchedule = false
-	} else {
-		if strings.TrimSpace(*cmdStr) != "" {
-			c.WorkerCmd = strings.TrimSpace(*cmdStr)
-		}
-		if *enable {
-			c.Enabled = true
-		}
-		if *schedule {
-			c.AutoSchedule = true
-		}
+	svc := eurlex.NewService(database)
+	res, err := svc.Run(context.Background(), *limit)
+	if err != nil {
+		log.Fatalf("eurlex error: %v", err)
 	}
-	if err := svc.SaveConfig(ctx, c); err != nil {
-		log.Fatalf("error guardando configuración CENDOJ: %v", err)
-	}
-	ok, reason, res := cendoj.CheckFit(cfg.DataDir, c.MinFreeRAMMB, c.MinFreeDiskMB)
-	fmt.Printf("CENDOJ configurado: enabled=%v auto_schedule=%v (%02d:%02d) worker_cmd=%q\n",
-		c.Enabled, c.AutoSchedule, c.ScheduleHour, c.ScheduleMinute, c.WorkerCmd)
-	fmt.Printf("Recursos actuales: RAM libre=%d MB · Disco libre=%d MB -> %s\n",
-		res.RAMAvailableMB, res.DiskFreeMB, reason)
-	if !ok {
-		fmt.Println("Nota: ahora mismo no cabe en recursos; Go omitirá el lanzamiento hasta que haya margen suficiente.")
-	}
+	fmt.Println("EUR-Lex sincronizado:", res)
 }
+
 

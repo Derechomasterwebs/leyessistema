@@ -28,6 +28,15 @@
       <kbd class="kbd-hint">/</kbd>
     </form>
     <div class="topbar-right">
+      <label class="date-wrap" title="Ámbito de aplicación">
+        <span class="sr-only">Ámbito de aplicación</span>
+        <select id="ambito-select" class="date-input" aria-label="Ámbito de aplicación">
+          <option value="all"{{if or (eq .AmbitoFilter "") (eq .AmbitoFilter "all")}} selected{{end}}>Todos</option>
+          <option value="estatal"{{if eq .AmbitoFilter "estatal"}} selected{{end}}>Estatal (BOE)</option>
+          <option value="autonomico"{{if eq .AmbitoFilter "autonomico"}} selected{{end}}>Autonómico</option>
+          <option value="europeo"{{if eq .AmbitoFilter "europeo"}} selected{{end}}>Europeo (UE)</option>
+        </select>
+      </label>
       <label class="date-wrap" title="Máquina del Tiempo: fecha del caso">
         <span class="sr-only">Fecha del caso</span>
         <input type="date" id="case-date-input" class="date-input" value="{{.CaseDate}}" aria-label="Fecha del caso">
@@ -53,7 +62,7 @@
     <main id="reader">
       {{block "content" .}}{{end}}
       <footer id="lex-footer-controls" style="margin-top:36px;padding-top:14px;border-top:1px solid var(--border);font-size:0.76rem;color:var(--text-muted);display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;align-items:center;">
-        <span>Fuente: BOE Datos Abiertos (texto consolidado).</span>
+        <span>Fuentes: BOE Datos Abiertos + EUR-Lex CELLAR (API oficial UE).</span>
         <span style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
           <button type="button" id="btn-export-profile" class="art-btn">Exportar perfil</button>
           <button type="button" id="btn-import-profile" class="art-btn">Importar perfil</button>

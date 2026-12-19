@@ -21,10 +21,10 @@ import (
 	"github.com/Derechomasterwebs/leyessistema/internal/assets"
 	"github.com/Derechomasterwebs/leyessistema/internal/auth"
 	"github.com/Derechomasterwebs/leyessistema/internal/boe"
-	"github.com/Derechomasterwebs/leyessistema/internal/cendoj"
 	"github.com/Derechomasterwebs/leyessistema/internal/config"
 	"github.com/Derechomasterwebs/leyessistema/internal/cronicas"
 	"github.com/Derechomasterwebs/leyessistema/internal/db"
+	"github.com/Derechomasterwebs/leyessistema/internal/eurlex"
 	"github.com/Derechomasterwebs/leyessistema/internal/pdf"
 	"github.com/Derechomasterwebs/leyessistema/internal/push"
 	"github.com/Derechomasterwebs/leyessistema/internal/remisiones"
@@ -50,19 +50,15 @@ type Server struct {
 	remisiones *remisiones.Service
 	aliasIA    *aliasia.Service
 	cronicas   *cronicas.Service
+	eurlex     *eurlex.Service
 	pdf        *pdf.Service
 	push       *push.Service
-	cendoj     *cendoj.Service
 
 	templates map[string]*template.Template
 	staticFS  http.Handler
 
 	loginMu       sync.Mutex
 	loginAttempts map[string][]time.Time
-
-	pairMu     sync.Mutex
-	pairHash   []byte
-	pairExpiry time.Time
 }
 
 // NewServer constructs a configured HTTP server backed by embedded templates/assets.
@@ -76,9 +72,9 @@ func NewServer(
 	remSvc *remisiones.Service,
 	aliasSvc *aliasia.Service,
 	cronSvc *cronicas.Service,
+	eurlexSvc *eurlex.Service,
 	pdfSvc *pdf.Service,
 	pushSvc *push.Service,
-	cendojSvc *cendoj.Service,
 ) (*Server, error) {
 	subStatic, err := fs.Sub(assets.FS, "static")
 	if err != nil {
@@ -86,8 +82,8 @@ func NewServer(
 	}
 	pages := []string{
 		"home.html", "search.html", "norma.html",
-		"novedades.html", "tablon.html", "jurisprudencia.html",
-		"sentencia.html", "admin_login.html", "admin.html",
+		"novedades.html", "tablon.html",
+		"admin_login.html", "admin.html",
 	}
 	tmpls := make(map[string]*template.Template, len(pages))
 	for _, p := range pages {
@@ -108,9 +104,9 @@ func NewServer(
 		remisiones:    remSvc,
 		aliasIA:       aliasSvc,
 		cronicas:      cronSvc,
+		eurlex:        eurlexSvc,
 		pdf:           pdfSvc,
 		push:          pushSvc,
-		cendoj:        cendojSvc,
 		templates:     tmpls,
 		staticFS:      http.StripPrefix("/static/", http.FileServer(http.FS(subStatic))),
 		loginAttempts: map[string][]time.Time{},
@@ -140,17 +136,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/tablon", s.handleAPITablon)
 	mux.HandleFunc("GET /api/v1/search", s.handleAPISearch)
 	mux.HandleFunc("GET /api/v1/normas/", s.handleAPINormasDispatch)
-	mux.HandleFunc("GET /api/v1/jurisprudencia/{id}/html", s.handleAPIJurisHTML)
 	mux.HandleFunc("GET /api/v1/push/vapid-key", s.handlePushVAPIDKey)
 	mux.HandleFunc("GET /api/v1/push/status", s.handlePushStatus)
 	mux.HandleFunc("POST /api/v1/push/subscribe", s.handlePushSubscribe)
 	mux.HandleFunc("POST /api/v1/push/unsubscribe", s.handlePushUnsubscribe)
-	mux.HandleFunc("GET /api/v1/internal/cendoj/next", s.requireAdminJSON(s.handleCendojNext))
-	mux.HandleFunc("POST /api/v1/internal/cendoj/check", s.requireAdminJSON(s.handleCendojCheck))
-	mux.HandleFunc("POST /api/v1/internal/cendoj/progress", s.requireAdminJSON(s.handleCendojProgress))
-	mux.HandleFunc("POST /api/v1/internal/cendoj/ingest", s.requireAdminJSON(s.handleCendojIngest))
-	mux.HandleFunc("POST /api/v1/internal/cendoj/pair/exchange", s.handleCendojPairExchange)
-	mux.HandleFunc("POST /api/v1/internal/cendoj/pair/revoke", s.requireAdminJSON(s.handleCendojPairRevoke))
 	mux.HandleFunc("GET /leyes/", s.handleLegacyMarkdown)
 
 	// Admin (ephemeral CLI token auth)
@@ -159,20 +148,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/logout", s.handleAdminLogout)
 	mux.HandleFunc("GET /admin", s.requireAdmin(s.handleAdminDashboard))
 	mux.HandleFunc("POST /admin/jobs/{job}", s.requireAdmin(s.handleAdminTriggerJob))
-	mux.HandleFunc("POST /admin/cronicas/upload", s.requireAdmin(s.handleAdminUploadCronica))
-	mux.HandleFunc("POST /admin/sentencias/upload", s.requireAdmin(s.handleAdminUploadSentencias))
-	mux.HandleFunc("POST /admin/cendoj/config", s.requireAdmin(s.handleAdminCendojSaveConfig))
-	mux.HandleFunc("POST /admin/cendoj/action", s.requireAdmin(s.handleAdminCendojAction))
-	mux.HandleFunc("POST /admin/cendoj/pair", s.requireAdmin(s.handleAdminCendojPair))
-	mux.HandleFunc("GET /admin/cendoj/extension.zip", s.requireAdmin(s.handleAdminCendojExtensionZip))
 	mux.HandleFunc("POST /admin/config", s.requireAdmin(s.handleAdminSaveConfig))
 
 	// SSR pages
 	mux.HandleFunc("GET /novedades", s.handleNovedadesPage)
 	mux.HandleFunc("GET /tablon", s.handleTablonPage)
 	mux.HandleFunc("GET /buscar", s.handleSearchPage)
-	mux.HandleFunc("GET /jurisprudencia/{id}", s.handleJurisPage)
-	mux.HandleFunc("GET /sentencias/{id}", s.handleSentenciaPage)
 	mux.HandleFunc("GET /l/", s.handleNormaDispatch)
 	mux.HandleFunc("GET /", s.handleRootDispatch)
 
@@ -188,11 +169,16 @@ type baseView struct {
 	SearchQuery    string
 	CaseDate       string
 	CaseDateHuman  string
+	AmbitoFilter   string
 	NovedadesCount int
 }
 
 func (s *Server) newBaseView(r *http.Request, title, desc, canonPath string, noIndex bool) baseView {
 	cd := sanitizeDate(r.URL.Query().Get("fecha"))
+	ambito := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("ambito")))
+	if ambito == "" {
+		ambito = "all"
+	}
 	var novCount int
 	_ = s.db.SQL().QueryRowContext(r.Context(), `SELECT COUNT(*) FROM novedades_eventos`).Scan(&novCount)
 	if !strings.HasPrefix(canonPath, "/") {
@@ -206,6 +192,7 @@ func (s *Server) newBaseView(r *http.Request, title, desc, canonPath string, noI
 		SearchQuery:    strings.TrimSpace(r.URL.Query().Get("q")),
 		CaseDate:       cd,
 		CaseDateHuman:  boe.FormatDateHuman(cd),
+		AmbitoFilter:   ambito,
 		NovedadesCount: novCount,
 	}
 }

@@ -10,7 +10,7 @@
 <section class="norma-header">
   <h1 class="norma-title">Resultados para «{{.SearchQuery}}»</h1>
   <p style="margin:0;color:var(--text-muted);font-size:0.9rem;">
-  Búsqueda ejecutada en servidor (SQLite FTS5) · {{len .Result.Normas}} normas · {{len .Result.Articulos}} artículos · {{len .Result.Juris}} crónicas TS · {{len .Result.Sentencias}} sentencias
+  Búsqueda ejecutada en servidor (SQLite FTS5) · {{len .Result.Normas}} normas · {{len .Result.Articulos}} artículos
 </p>
 </section>
 
@@ -59,40 +59,5 @@
 </div>
 {{else}}
 <p style="color:var(--text-muted);margin-bottom:28px;">Sin coincidencias de artículos para los filtros seleccionados.</p>
-{{end}}
-
-{{if .Result.Sentencias}}
-<h2>Sentencias (Poder Judicial) ({{len .Result.Sentencias}})</h2>
-<div style="display:flex;flex-direction:column;gap:10px;margin-bottom:32px;">
-  {{range .Result.Sentencias}}
-  <a href="/sentencias/{{.ID}}" class="law-card">
-    <div class="norma-meta-tags">
-      {{if .Organo}}<span class="tag">{{.Organo}}</span>{{end}}
-      {{if .Fecha}}<span class="tag">{{.Fecha}}</span>{{end}}
-      {{if .ROJ}}<span class="tag">{{.ROJ}}</span>{{end}}
-      {{if .ECLI}}<span class="tag">{{.ECLI}}</span>{{end}}
-    </div>
-    <h3>{{.Titulo}}</h3>
-    <p style="margin:4px 0 0;font-size:0.88rem;color:var(--text-muted);">{{.SnippetHTML}}</p>
-  </a>
-  {{end}}
-</div>
-{{end}}
-
-{{if .Result.Juris}}
-<h2>Crónicas del Tribunal Supremo ({{len .Result.Juris}})</h2>
-<div style="display:flex;flex-direction:column;gap:10px;">
-  {{range .Result.Juris}}
-  <a href="/jurisprudencia/{{.ID}}" class="law-card">
-    <div class="norma-meta-tags">
-      <span class="tag">Crónica {{.Anio}}</span>
-      <span class="tag">{{.Sala}}</span>
-      <span class="tag">{{.ECLI}}</span>
-    </div>
-    <h3>{{.Titulo}}</h3>
-    <p style="margin:4px 0 0;font-size:0.88rem;color:var(--text-muted);">{{.SnippetHTML}}</p>
-  </a>
-  {{end}}
-</div>
 {{end}}
 {{end}}

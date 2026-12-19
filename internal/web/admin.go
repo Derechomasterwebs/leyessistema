@@ -94,22 +94,18 @@ func (s *Server) handleAdminDashboard(w http.ResponseWriter, r *http.Request) {
 	info, _ := s.isAdminAuthenticated(r)
 
 	var stats struct {
-		TotalNormas       int
-		TotalArticulos    int
-		PendientesCola    int
-		TotalDescartadas  int
-		TotalJuris        int
-		TotalSentencias   int
-		NotasIAPendientes int
-		TokensActivos     int
+		TotalNormas      int
+		TotalEuropeas    int
+		TotalArticulos   int
+		PendientesCola   int
+		TotalDescartadas int
+		TokensActivos    int
 	}
 	_ = s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM normas`).Scan(&stats.TotalNormas)
+	_ = s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM normas WHERE LOWER(ambito) LIKE '%europ%'`).Scan(&stats.TotalEuropeas)
 	_ = s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM articulos`).Scan(&stats.TotalArticulos)
 	_ = s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM sync_queue`).Scan(&stats.PendientesCola)
 	_ = s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM normas_descartadas`).Scan(&stats.TotalDescartadas)
-	_ = s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM jurisprudencia_notas`).Scan(&stats.TotalJuris)
-	_ = s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM sentencias`).Scan(&stats.TotalSentencias)
-	_ = s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM jurisprudencia_notas WHERE ia_pendiente=1`).Scan(&stats.NotasIAPendientes)
 	if active, err := s.auth.List(ctx, false); err == nil {
 		stats.TokensActivos = len(active)
 	}
@@ -154,7 +150,6 @@ func (s *Server) handleAdminDashboard(w http.ResponseWriter, r *http.Request) {
 		GroqReady      bool
 		GroqMasked     string
 		Cfg            any
-		Cendoj         any
 		Flash          string
 		Stats          any
 		Runs           []runRow
@@ -165,7 +160,6 @@ func (s *Server) handleAdminDashboard(w http.ResponseWriter, r *http.Request) {
 		GroqReady:      s.cfg.GroqAPIKey != "",
 		GroqMasked:     groqMasked,
 		Cfg:            s.cfg,
-		Cendoj:         s.cendoj.Status(ctx, time.Now()),
 		Flash:          r.URL.Query().Get("msg"),
 		Stats:          stats,
 		Runs:           runs,
@@ -192,6 +186,16 @@ func (s *Server) handleAdminTriggerJob(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 		msg = "Sincronización BOE completa iniciada en segundo plano."
+	case "eurlex":
+		go func() {
+			res, err := s.eurlex.Run(context.Background(), 25)
+			if err != nil {
+				log.Printf("[admin] eurlex error: %v", err)
+			} else {
+				log.Printf("[admin] eurlex OK: %s", res)
+			}
+		}()
+		msg = "Sincronización de normativa europea (EUR-Lex CELLAR) iniciada en segundo plano."
 	case "audit":
 		go func() {
 			_, _, err := s.sync.RunAudit(context.Background(), s.cfg.AuditBatchLimit)
@@ -224,16 +228,6 @@ func (s *Server) handleAdminTriggerJob(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 		msg = "Enriquecimiento de alias IA (Groq) iniciado en segundo plano."
-	case "cronicas-ia":
-		go func() {
-			p, v, err := s.cronicas.CompletePendingIA(context.Background(), 40)
-			if err != nil {
-				log.Printf("[admin] cronicas-ia error: %v", err)
-			} else {
-				log.Printf("[admin] cronicas-ia OK: completadas=%d vinculos=%d", p, v)
-			}
-		}()
-		msg = "Reintento IA sobre notas huérfanas de Crónicas TS iniciado en segundo plano."
 	case "reset-alias-ia":
 		_ = s.db.WithWriteLock(func() error {
 			_, err := s.db.SQL().ExecContext(r.Context(), `DELETE FROM alias_ia_estado`)

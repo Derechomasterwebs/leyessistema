@@ -65,28 +65,6 @@
   </div>
 </header>
 
-{{if .JurisGenerales}}
-<details class="jurisprudencia-details jurisprudencia-general" style="margin-bottom:16px;">
-  <summary>⚖️ Jurisprudencia TS sobre esta norma ({{len .JurisGenerales}})</summary>
-  <div class="jurisprudencia-list">
-    {{range .JurisGenerales}}
-    <div class="jurisprudencia-card">
-      <div class="jurisprudencia-meta">
-        <span class="jurisprudencia-badge">Crónica {{.Anio}}</span>
-        <span class="jurisprudencia-badge">{{.Sala}}</span>
-        {{if .Resolucion}}<span class="jurisprudencia-res">{{.Resolucion}}</span>{{end}}
-        <button type="button" class="art-btn btn-copy-ecli" data-ecli="{{.ECLI}}">{{.ECLI}}</button>
-      </div>
-      <div class="jurisprudencia-title">{{.Titulo}}</div>
-      {{if .IdeaClave}}<div class="jurisprudencia-idea">{{.IdeaClave}}</div>{{end}}
-      {{if .EsAntigua}}<div class="jurisprudencia-aviso">Doctrina de {{.Anio}} · comprobar posibles reformas posteriores.</div>{{end}}
-      <a href="/jurisprudencia/{{.ID}}" class="art-btn" style="display:inline-block;margin-top:6px;">Ver reseña completa →</a>
-    </div>
-    {{end}}
-  </div>
-</details>
-{{end}}
-
 <div id="articles-container">
   {{range .Articulos}}
     {{if .JerarquiaNueva}}<div class="jerarquia-banner">{{.JerarquiaNueva}}</div>{{end}}
@@ -120,49 +98,6 @@
           <h4>{{.Header}}</h4>
           {{.BodyHTML}}
           <hr>
-          {{end}}
-        </div>
-      </details>
-      {{end}}
-
-      {{if .Jurisprudencia}}
-      <details class="jurisprudencia-details">
-        <summary>⚖️ Crónicas TS ({{len .Jurisprudencia}})</summary>
-        <div class="jurisprudencia-list">
-          {{range .Jurisprudencia}}
-          <div class="jurisprudencia-card">
-            <div class="jurisprudencia-meta">
-              <span class="jurisprudencia-badge">Crónica {{.Anio}}</span>
-              <span class="jurisprudencia-badge">{{.Sala}}</span>
-              {{if .Resolucion}}<span class="jurisprudencia-res">{{.Resolucion}}</span>{{end}}
-              <button type="button" class="art-btn btn-copy-ecli" data-ecli="{{.ECLI}}">{{.ECLI}}</button>
-            </div>
-            <div class="jurisprudencia-title">{{.Titulo}}</div>
-            {{if .EsAntigua}}<div class="jurisprudencia-aviso">Doctrina de {{.Anio}} · comprobar posibles reformas posteriores.</div>{{end}}
-            <details class="jurisprudencia-full" data-juris-id="{{.ID}}">
-              <summary>Ver reseña completa</summary>
-              <div class="jurisprudencia-full-body">Cargando reseña...</div>
-            </details>
-          </div>
-          {{end}}
-        </div>
-      </details>
-      {{end}}
-
-      {{if .Sentencias}}
-      <details class="jurisprudencia-details">
-        <summary>🏛 Sentencias relacionadas ({{len .Sentencias}})</summary>
-        <div class="jurisprudencia-list">
-          {{range .Sentencias}}
-          <div class="jurisprudencia-card">
-            <div class="jurisprudencia-meta">
-              {{if .Organo}}<span class="jurisprudencia-badge">{{.Organo}}</span>{{end}}
-              {{if .Fecha}}<span class="jurisprudencia-badge">{{.Fecha}}</span>{{end}}
-              {{if .ROJ}}<span class="jurisprudencia-res">{{.ROJ}}</span>{{end}}
-              {{if .ECLI}}<button type="button" class="art-btn btn-copy-ecli" data-ecli="{{.ECLI}}">{{.ECLI}}</button>{{end}}
-            </div>
-            <a href="/sentencias/{{.ID}}" style="color:var(--primary);font-weight:600;text-decoration:none;">{{.Titulo}} →</a>
-          </div>
           {{end}}
         </div>
       </details>

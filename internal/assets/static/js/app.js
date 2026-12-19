@@ -166,6 +166,25 @@
       btnClearDate.onclick = () => updateURLDateParam("");
     }
 
+    // Scope (ámbito de aplicación) selector next to time machine
+    const ambitoSelect = document.getElementById("ambito-select");
+    if (ambitoSelect) {
+      ambitoSelect.addEventListener("change", () => {
+        const val = ambitoSelect.value || "all";
+        const url = new URL(window.location.href);
+        if (val === "all") {
+          url.searchParams.delete("ambito");
+        } else {
+          url.searchParams.set("ambito", val);
+        }
+        // If user is reading a single law, jump to home/search filtered by that scope
+        if (url.pathname.startsWith("/l/")) {
+          url.pathname = "/";
+        }
+        window.location.href = url.toString();
+      });
+    }
+
     // Save search query into local history when submitting /buscar
     const globalSearchForm = document.getElementById("global-search-form");
     const globalSearchInput = document.getElementById("global-search");
