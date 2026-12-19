@@ -961,12 +961,206 @@ async function runAutopilotCycle(isResume = false) {
   }
 }
 
+let manualBusy = false;
+let manualStopRequested = false;
+
+// Modo manual instantáneo: usa los mismos selectores, HUD flotante, marcadores
+// de tarjeta, deduplicación (/check), descarga same-origin y confirmación del
+// servidor que el autopiloto, pero SIN tiempos de espera entre sentencias y
+// sin tocar ni interferir con el autopiloto.
+async function runManualPageUpload(tabId, windowId) {
+  if (manualBusy) return;
+  manualBusy = true;
+  manualStopRequested = false;
+
+  const hudSafe = (info) =>
+    execInTab(tabId, (data) => window.__leyesserverCendoj.updateHud(data), [info]).catch(() => {});
+  const markSafe = (key, status, label) =>
+    execInTab(tabId, (k, st, lbl) => window.__leyesserverCendoj.markCard(k, st, lbl), [key, status, label]).catch(() => {});
+
+  try {
+    const s = await getSession();
+    if (!s.serverUrl || !s.token) return;
+
+    startKeepAliveHeartbeat();
+
+    const scan = await execInTab(tabId, () => window.__leyesserverCendoj.scanPdfLinks());
+    if (!scan || !scan.ok) {
+      await hudSafe({
+        title: "leyesserver · Modo manual",
+        detail: (scan && scan.error) || "No se detectaron resultados en esta pestaña.",
+        tone: "warn",
+      });
+      return;
+    }
+
+    const items = scan.items || [];
+    if (items.length === 0) {
+      await hudSafe({
+        title: "leyesserver · Modo manual",
+        detail: "No hay enlaces PDF en esta página.",
+        tone: "warn",
+      });
+      return;
+    }
+
+    await hudSafe({
+      title: "leyesserver · Modo manual (sin esperas)",
+      detail: `Consultando al servidor qué omitir (${items.length} enlaces)…`,
+      done: 0,
+      total: items.length,
+      remainingText: "Sin pausas aleatorias · PC despierto",
+      tone: "info",
+    });
+    for (const it of items) {
+      await markSafe(it.key, "checking", "🔎 Consultando servidor…");
+    }
+
+    const check = await apiCheckExisting(
+      s.serverUrl,
+      s.token,
+      items.map((it) => ({ key: it.key, ecli: it.ecli, roj: it.roj }))
+    );
+    const skipSet = new Set(check.skip || []);
+    for (const it of items) {
+      if (skipSet.has(it.key)) {
+        await markSafe(it.key, "skipped", "⏭ Ya en el servidor");
+      }
+    }
+    const pending = items.filter((it) => !skipSet.has(it.key));
+    if (pending.length === 0) {
+      await hudSafe({
+        title: "leyesserver · Modo manual",
+        detail: `Todas ya estaban en el servidor (${skipSet.size} omitidas).`,
+        done: items.length,
+        total: items.length,
+        remainingText: "0 pendientes en esta página",
+        tone: "ok",
+      });
+      return;
+    }
+
+    let okCount = 0;
+    let errCount = 0;
+    let lastConfirmText = "";
+    let activeUploads = [];
+
+    const launchUpload = (item, blob, idx) => {
+      const labelShort = item.ecli || item.roj || item.filename;
+      const p = (async () => {
+        try {
+          await markSafe(item.key, "uploading", "⬆ Subiendo y confirmando…");
+          const serverRes = await apiUploadPdfBlob(s.serverUrl, s.token, blob, item.filename);
+          okCount++;
+          const vin = Number(serverRes && serverRes.vinculos) || 0;
+          const hora = (serverRes && serverRes.confirmedAt) || "";
+          const idOk = (serverRes && (serverRes.ecli || serverRes.id)) || labelShort;
+          lastConfirmText = `✓ Confirmada ${hora}: ${idOk} (${vin} vínculos)`;
+          await markSafe(item.key, "ok", `✓ Guardada en server (${vin} vínculos)`);
+          await hudSafe({
+            title: "leyesserver · Modo manual (sin esperas)",
+            detail: `Última confirmada: ${idOk}`,
+            done: idx + 1,
+            total: pending.length,
+            remainingText: `Hechas ${okCount} · Faltan ${Math.max(0, pending.length - (idx + 1))} · Omitidas ${skipSet.size}`,
+            confirmedText: lastConfirmText,
+            tone: "ok",
+          });
+        } catch (err) {
+          errCount++;
+          const errMsg = err?.message || String(err);
+          await markSafe(item.key, "error", `✗ ${errMsg.slice(0, 70)}`);
+          lastConfirmText = `✗ Error en ${labelShort}: ${errMsg.slice(0, 80)}`;
+          await hudSafe({
+            title: "leyesserver · Modo manual (sin esperas)",
+            detail: `Error en: ${labelShort}`,
+            done: idx + 1,
+            total: pending.length,
+            remainingText: `Hechas ${okCount} · Errores ${errCount} · Omitidas ${skipSet.size}`,
+            confirmedText: lastConfirmText,
+            tone: "error",
+          });
+        }
+      })();
+      activeUploads.push(p);
+    };
+
+    for (let i = 0; i < pending.length; i++) {
+      if (manualStopRequested) break;
+      const it = pending[i];
+      const labelShort = it.ecli || it.roj || it.filename;
+      await markSafe(it.key, "downloading", "⬇ Bajando PDF (sin espera)…");
+      await hudSafe({
+        title: "leyesserver · Modo manual (sin esperas)",
+        detail: `Descargando: ${labelShort}`,
+        done: i,
+        total: pending.length,
+        remainingText: `Faltan ${pending.length - i} en pág. · Omitidas ${skipSet.size}`,
+        confirmedText: lastConfirmText,
+        tone: "info",
+      });
+
+      try {
+        const blob = await fetchPdfBlobViaDedicatedTab(windowId, tabId, it.url);
+        launchUpload(it, blob, i);
+      } catch (err) {
+        errCount++;
+        const errMsg = err?.message || String(err);
+        await markSafe(it.key, "error", `✗ ${errMsg.slice(0, 70)}`);
+        lastConfirmText = `✗ Error en ${labelShort}: ${errMsg.slice(0, 80)}`;
+      }
+
+      if (activeUploads.length >= 2) {
+        await Promise.allSettled(activeUploads.splice(0, 1));
+      }
+    }
+
+    if (activeUploads.length > 0) {
+      await Promise.allSettled(activeUploads);
+    }
+
+    await hudSafe({
+      title: manualStopRequested ? "leyesserver · Manual detenido" : "leyesserver · Página completada",
+      detail: `${okCount} subidas · ${skipSet.size} omitidas · ${errCount} errores`,
+      done: pending.length,
+      total: pending.length,
+      remainingText: manualStopRequested ? "Detenido por ti." : "Todas las sentencias de esta página procesadas.",
+      confirmedText: lastConfirmText,
+      tone: errCount > 0 ? "warn" : "ok",
+    });
+  } finally {
+    manualBusy = false;
+    if (!apBusy) {
+      stopKeepAliveHeartbeat();
+    }
+  }
+}
+
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   (async () => {
     try {
       if (msg.type === "KEEP_AWAKE") {
         setKeepAwake(Boolean(msg.active));
         sendResponse({ ok: true, active: Boolean(msg.active) });
+        return;
+      }
+
+      if (msg.type === "MANUAL_START") {
+        const s = await getSession();
+        if (!s.serverUrl || !s.token) {
+          throw new Error("Primero vincula la extensión con /admin.");
+        }
+        if (!msg.tabId || !msg.windowId) {
+          throw new Error("No se encontró la pestaña activa.");
+        }
+        runManualPageUpload(msg.tabId, msg.windowId).catch(() => {});
+        sendResponse({ ok: true });
+        return;
+      }
+
+      if (msg.type === "MANUAL_STOP") {
+        manualStopRequested = true;
+        sendResponse({ ok: true });
         return;
       }
 

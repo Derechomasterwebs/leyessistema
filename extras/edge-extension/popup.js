@@ -202,86 +202,29 @@ $("btn-fill").addEventListener("click", async () => {
   setLog(`Fecha rellenada (${result.fechaEs}). Pulsa Buscar tú en CENDOJ.`);
 });
 
-$("btn-stop").addEventListener("click", () => {
-  stopRequested = true;
-  setLog("Deteniendo tras el elemento actual…");
+$("btn-stop").addEventListener("click", async () => {
+  await sendBg({ type: "MANUAL_STOP" });
+  $("btn-stop").classList.add("hidden");
+  $("btn-scan-upload").classList.remove("hidden");
+  setLog("Deteniendo modo manual…");
 });
 
 $("btn-scan-upload").addEventListener("click", async () => {
-  stopRequested = false;
   const tab = await getActiveTab();
-  await ensureContentScript(tab.id);
-  const [{ result: scan }] = await chrome.scripting.executeScript({
-    target: { tabId: tab.id },
-    func: () => window.__leyesserverCendoj.scanPdfLinks(),
-  });
-  if (!scan || !scan.ok) {
-    setLog((scan && scan.error) || "No se pudieron leer los enlaces.");
+  if (!tab || !tab.id) {
+    setLog("No se encontró la pestaña activa.");
     return;
   }
-  const items = scan.items || [];
-  if (items.length === 0) {
-    setLog("No se detectaron enlaces PDF en esta pestaña.");
+  const res = await sendBg({ type: "MANUAL_START", tabId: tab.id, windowId: tab.windowId });
+  if (!res || !res.ok) {
+    setLog(`Error: ${(res && res.error) || "no se pudo iniciar el modo manual"}`);
     return;
   }
-
   $("progress").classList.remove("hidden");
   $("btn-stop").classList.remove("hidden");
   $("btn-scan-upload").classList.add("hidden");
-  $("progress-text").textContent = `Consultando al servidor qué omitir (${items.length} enlaces)…`;
-
-  await sendBg({ type: "KEEP_AWAKE", active: true });
-  let okCount = 0;
-  let errCount = 0;
-  let skipCount = 0;
-
-  try {
-    const check = await sendBg({
-      type: "CHECK_EXISTING",
-      items: items.map((it) => ({ key: it.key, ecli: it.ecli, roj: it.roj })),
-    });
-    const skipSet = new Set(check && check.ok ? check.skip : []);
-    skipCount = skipSet.size;
-    const pending = items.filter((it) => !skipSet.has(it.key));
-
-    const sess = await chrome.storage.local.get(["nextDate", "delayMinSec", "delayMaxSec"]);
-
-    for (let i = 0; i < pending.length; i++) {
-      if (stopRequested) break;
-      const it = pending[i];
-      $("progress-text").textContent = `Enviando ${i + 1}/${pending.length} (omitidas: ${skipCount} · PC despierto)…`;
-      const up = await sendBg({ type: "UPLOAD_PDF_URL", pdfUrl: it.url, filename: it.filename });
-      if (up && up.ok) {
-        okCount++;
-      } else {
-        errCount++;
-        setLog(`Aviso en ${it.filename}: ${(up && up.error) || "error"}`);
-      }
-      if (i < pending.length - 1 && !stopRequested) {
-        await sleepRandom(sess.delayMinSec, sess.delayMaxSec);
-      }
-    }
-
-    if (sess.nextDate && okCount > 0) {
-      await sendBg({
-        type: "REPORT_PROGRESS",
-        payload: {
-          fecha: sess.nextDate,
-          estado: "en_curso",
-          totalEncontradas: items.length,
-          totalDescargadas: okCount,
-          ultimaPagina: 1,
-        },
-      });
-    }
-  } finally {
-    await sendBg({ type: "KEEP_AWAKE", active: false });
-    $("btn-stop").classList.add("hidden");
-    $("btn-scan-upload").classList.remove("hidden");
-  }
-
-  $("progress-text").textContent = `Hecho: ${okCount} subidas, ${skipCount} omitidas (ya existían), ${errCount} errores.`;
-  setLog(stopRequested ? "Proceso detenido por ti." : "Página procesada. Los PDFs se borran en el servidor tras indexar.");
+  $("progress-text").textContent = "Descargando esta página sin esperas (sigue el progreso en los marcadores de la web)…";
+  setLog("Puedes cerrar este popup; el HUD y los marcadores siguen actualizándose en la pestaña.");
 });
 
 refreshUI();
