@@ -300,8 +300,10 @@
           .replace(/\s*Ver más.*$/i, "")
           .trim();
 
+        const itemKey = ecli || roj || href;
+        card.dataset.leyesserverKey = itemKey;
         items.push({
-          key: ecli || roj || href,
+          key: itemKey,
           url: href,
           ecli,
           roj,
@@ -382,6 +384,135 @@
     return { ok: true, moved: false };
   }
 
+  function ensureHud() {
+    let hud = document.getElementById("leyesserver-hud");
+    if (hud) return hud;
+    hud = document.createElement("div");
+    hud.id = "leyesserver-hud";
+    hud.style.cssText = [
+      "position:fixed",
+      "top:12px",
+      "right:12px",
+      "z-index:2147483647",
+      "width:310px",
+      "max-width:calc(100vw - 24px)",
+      "background:rgba(15,23,42,0.94)",
+      "color:#f8fafc",
+      "border:1px solid rgba(96,165,250,0.45)",
+      "border-radius:10px",
+      "padding:10px 12px",
+      "font-family:system-ui,-apple-system,sans-serif",
+      "font-size:12px",
+      "line-height:1.4",
+      "box-shadow:0 10px 25px rgba(0,0,0,0.35)",
+      "pointer-events:none",
+    ].join(";");
+    hud.innerHTML = [
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;">',
+      '  <strong id="ls-hud-title" style="font-size:12.5px;">leyesserver CENDOJ</strong>',
+      '  <span id="ls-hud-pct" style="font-size:11px;color:#93c5fd;font-weight:700;"></span>',
+      '</div>',
+      '<div id="ls-hud-detail" style="color:#e2e8f0;margin-bottom:6px;"></div>',
+      '<div style="height:6px;background:rgba(148,163,184,0.28);border-radius:999px;overflow:hidden;margin-bottom:6px;">',
+      '  <div id="ls-hud-bar" style="height:100%;width:0%;background:#3b82f6;transition:width .25s ease;"></div>',
+      '</div>',
+      '<div id="ls-hud-rem" style="font-size:11px;color:#cbd5e1;"></div>',
+      '<div id="ls-hud-confirm" style="font-size:11px;color:#86efac;margin-top:4px;word-break:break-word;"></div>',
+    ].join("");
+    document.body.appendChild(hud);
+    return hud;
+  }
+
+  function updateHud(info = {}) {
+    if (!document.body) return;
+    const hud = ensureHud();
+    const titleEl = hud.querySelector("#ls-hud-title");
+    const pctEl = hud.querySelector("#ls-hud-pct");
+    const detailEl = hud.querySelector("#ls-hud-detail");
+    const barEl = hud.querySelector("#ls-hud-bar");
+    const remEl = hud.querySelector("#ls-hud-rem");
+    const confirmEl = hud.querySelector("#ls-hud-confirm");
+
+    if (info.title) titleEl.textContent = info.title;
+    if (info.detail !== undefined) detailEl.textContent = info.detail;
+    if (info.remainingText !== undefined) remEl.textContent = info.remainingText;
+    if (info.confirmedText !== undefined) confirmEl.textContent = info.confirmedText;
+
+    const done = Number(info.done);
+    const total = Number(info.total);
+    if (Number.isFinite(done) && Number.isFinite(total) && total > 0) {
+      const pct = Math.max(0, Math.min(100, Math.round((done / total) * 100)));
+      pctEl.textContent = `${pct}%`;
+      barEl.style.width = `${pct}%`;
+    } else {
+      pctEl.textContent = "";
+    }
+
+    const tone = info.tone || "info";
+    if (tone === "warn") {
+      hud.style.borderColor = "rgba(245,158,11,0.85)";
+      barEl.style.background = "#f59e0b";
+    } else if (tone === "ok") {
+      hud.style.borderColor = "rgba(34,197,94,0.8)";
+      barEl.style.background = "#22c55e";
+    } else if (tone === "error") {
+      hud.style.borderColor = "rgba(239,68,68,0.85)";
+      barEl.style.background = "#ef4444";
+    } else {
+      hud.style.borderColor = "rgba(96,165,250,0.45)";
+      barEl.style.background = "#3b82f6";
+    }
+  }
+
+  function markCard(key, status, label) {
+    if (!key) return { ok: false };
+    const cards = Array.from(document.querySelectorAll("div.searchresult"));
+    const card = cards.find((c) => c.dataset.leyesserverKey === key);
+    if (!card) return { ok: false };
+
+    const palette = {
+      checking: { border: "#3b82f6", bg: "rgba(59,130,246,0.08)", pill: "#1d4ed8", fg: "#fff" },
+      skipped: { border: "#94a3b8", bg: "rgba(148,163,184,0.10)", pill: "#64748b", fg: "#fff" },
+      downloading: { border: "#f59e0b", bg: "rgba(245,158,11,0.10)", pill: "#d97706", fg: "#fff" },
+      uploading: { border: "#2563eb", bg: "rgba(37,99,235,0.12)", pill: "#2563eb", fg: "#fff" },
+      ok: { border: "#16a34a", bg: "rgba(22,163,74,0.10)", pill: "#15803d", fg: "#fff" },
+      error: { border: "#dc2626", bg: "rgba(220,38,38,0.10)", pill: "#b91c1c", fg: "#fff" },
+    };
+    const st = palette[status] || palette.checking;
+    card.style.outline = `2px solid ${st.border}`;
+    card.style.outlineOffset = "2px";
+    card.style.backgroundColor = st.bg;
+    card.style.borderRadius = "6px";
+
+    let badge = card.querySelector(".leyesserver-card-badge");
+    if (!badge) {
+      badge = document.createElement("div");
+      badge.className = "leyesserver-card-badge";
+      badge.style.cssText = [
+        "display:inline-block",
+        "margin-bottom:6px",
+        "padding:2px 8px",
+        "border-radius:999px",
+        "font-family:system-ui,-apple-system,sans-serif",
+        "font-size:11px",
+        "font-weight:700",
+      ].join(";");
+      card.prepend(badge);
+    }
+    badge.style.background = st.pill;
+    badge.style.color = st.fg;
+    badge.textContent = label || status;
+
+    if (status === "downloading" || status === "uploading") {
+      try {
+        card.scrollIntoView({ behavior: "smooth", block: "center" });
+      } catch {
+        // ignore
+      }
+    }
+    return { ok: true };
+  }
+
   window.__leyesserverCendoj = {
     detectVisibleCheck,
     acceptLegalNotice,
@@ -394,5 +525,7 @@
     extractTotalResults,
     scanPdfLinks,
     triggerGotopageInput,
+    updateHud,
+    markCard,
   };
 })();

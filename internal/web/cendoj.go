@@ -115,11 +115,12 @@ func (s *Server) handleCendojIngest(w http.ResponseWriter, r *http.Request) {
 	}
 	s.cendoj.RecordIngested(r.Context(), time.Now())
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":       true,
-		"id":       res.ID,
-		"titulo":   res.Titulo,
-		"ecli":     res.ECLI,
-		"vinculos": res.Vinculos,
+		"ok":          true,
+		"id":          res.ID,
+		"titulo":      res.Titulo,
+		"ecli":        res.ECLI,
+		"vinculos":    res.Vinculos,
+		"confirmedAt": time.Now().UTC().Format("15:04:05"),
 	})
 }
 

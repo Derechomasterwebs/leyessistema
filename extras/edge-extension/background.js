@@ -508,7 +508,25 @@ async function runAutopilotCycle(isResume = false) {
         return;
       }
 
+      const hudSafe = (info) =>
+        execInTab(tabId, (data) => window.__leyesserverCendoj.updateHud(data), [info]).catch(() => {});
+      const markSafe = (key, status, label) =>
+        execInTab(tabId, (k, st, lbl) => window.__leyesserverCendoj.markCard(k, st, lbl), [key, status, label]).catch(() => {});
+
       found = Math.max(found, Number(scan.total) || items.length);
+      const totalPages = Math.max(pageNum, Math.ceil(found / Math.max(1, items.length)));
+      await hudSafe({
+        title: `leyesserver · ${fecha}`,
+        detail: `Consultando al servidor qué omitir en pág. ${pageNum}/${totalPages}…`,
+        done: 0,
+        total: items.length,
+        remainingText: `Total del día: ~${found} · Tanda: ${uploaded}/${batchTarget}`,
+        tone: "info",
+      });
+      for (const it of items) {
+        await markSafe(it.key, "checking", "🔎 Consultando servidor…");
+      }
+
       const check = await apiCheckExisting(
         s.serverUrl,
         s.token,
@@ -516,11 +534,31 @@ async function runAutopilotCycle(isResume = false) {
       );
       const skipSet = new Set(check.skip || []);
       skipped += skipSet.size;
+      for (const it of items) {
+        if (skipSet.has(it.key)) {
+          await markSafe(it.key, "skipped", "⏭ Ya en el servidor");
+        }
+      }
       const pending = items.filter((it) => !skipSet.has(it.key));
+      let lastConfirmText = "";
 
       for (let i = 0; i < pending.length; i++) {
         if (apStopRequested || uploaded >= batchTarget) break;
         const it = pending[i];
+        const remOnPage = pending.length - i;
+        const remInBatch = Math.max(0, batchTarget - uploaded);
+        const labelShort = it.ecli || it.roj || it.filename;
+
+        await markSafe(it.key, "downloading", "⬇ Bajando PDF real (accessToPDF)…");
+        await hudSafe({
+          title: `leyesserver · ${fecha} (pág. ${pageNum}/${totalPages})`,
+          detail: `Descargando y subiendo: ${labelShort}`,
+          done: i,
+          total: pending.length,
+          remainingText: `Faltan ${remOnPage} en esta pág. · ${remInBatch} en tanda · ${skipSet.size} omitidas`,
+          confirmedText: lastConfirmText,
+          tone: "info",
+        });
         await setAutopilot({
           autopilotState: "working",
           autopilotUploaded: uploaded,
@@ -528,16 +566,48 @@ async function runAutopilotCycle(isResume = false) {
           autopilotErrors: errors,
           autopilotFound: found,
           autopilotPage: pageNum,
-          autopilotMessage: `${fecha} pág. ${pageNum}: subiendo ${i + 1}/${pending.length} (tanda ${uploaded}/${batchTarget}, omitidas ${skipped})…`,
+          autopilotMessage: `${fecha} pág. ${pageNum}/${totalPages}: ${i + 1}/${pending.length} (faltan ${remOnPage} en pág. · ${remInBatch} en tanda)…`,
         });
+
         try {
-          await apiUploadPdfUrl(s.serverUrl, s.token, it.url, it.filename);
+          await markSafe(it.key, "uploading", "⬆ Subiendo y esperando confirmación…");
+          const serverRes = await apiUploadPdfUrl(s.serverUrl, s.token, it.url, it.filename);
           uploaded++;
+          const vin = Number(serverRes && serverRes.vinculos) || 0;
+          const hora = (serverRes && serverRes.confirmedAt) || "";
+          const idOk = (serverRes && (serverRes.ecli || serverRes.id)) || labelShort;
+          lastConfirmText = `✓ Confirmada ${hora}: ${idOk} (${vin} vínculos)`;
+          await markSafe(it.key, "ok", `✓ Guardada en server (${vin} vínculos)`);
+          await hudSafe({
+            title: `leyesserver · ${fecha} (pág. ${pageNum}/${totalPages})`,
+            detail: `Última completada: ${idOk}`,
+            done: i + 1,
+            total: pending.length,
+            remainingText: `Faltan ${pending.length - (i + 1)} en pág. · ${Math.max(0, batchTarget - uploaded)} en tanda · ${skipSet.size} omitidas`,
+            confirmedText: lastConfirmText,
+            tone: "ok",
+          });
+          await setAutopilot({
+            autopilotUploaded: uploaded,
+            autopilotMessage: lastConfirmText,
+          });
         } catch (err) {
           errors++;
+          const errMsg = err?.message || String(err);
+          await markSafe(it.key, "error", `✗ ${errMsg.slice(0, 70)}`);
+          lastConfirmText = `✗ Error en ${labelShort}: ${errMsg.slice(0, 80)}`;
+          await hudSafe({
+            title: `leyesserver · ${fecha} (pág. ${pageNum}/${totalPages})`,
+            detail: `Error en: ${labelShort}`,
+            done: i + 1,
+            total: pending.length,
+            remainingText: `Faltan ${pending.length - (i + 1)} en pág. · ${errors} error(es)`,
+            confirmedText: lastConfirmText,
+            tone: "error",
+          });
           await setAutopilot({
             autopilotErrors: errors,
-            autopilotMessage: `Aviso en ${it.filename}: ${err?.message || err}`,
+            autopilotMessage: lastConfirmText,
           });
         }
         if (i < pending.length - 1 && !apStopRequested && uploaded < batchTarget) {
