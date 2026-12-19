@@ -111,7 +111,7 @@ func (s *Server) Handler() http.Handler {
 
 	// Health & PWA / Static
 	mux.HandleFunc("GET /health", s.handleHealth)
-	mux.Handle("/static/", cacheHeader(s.staticFS, "public, max-age=86400"))
+	mux.Handle("GET /static/", cacheHeader(s.staticFS, "public, max-age=86400"))
 	mux.HandleFunc("GET /favicon.ico", s.serveStaticFile("static/favicon.ico", "image/x-icon"))
 	mux.HandleFunc("GET /sw.js", s.serveStaticFile("static/js/sw.js", "application/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /manifest.json", s.handleManifest)
