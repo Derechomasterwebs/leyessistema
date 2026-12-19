@@ -3,7 +3,10 @@
   "name": "leyesserver — Asistente CENDOJ",
   "version": "1.0.0",
   "description": "Vincula tu sesión de Edge con leyesserver para rellenar fechas del CENDOJ, omitir sentencias ya indexadas y subir PDFs directamente (tú mantienes el control ante cualquier aviso o verificación).",
-  "permissions": ["activeTab", "scripting", "storage"],
+  "permissions": ["activeTab", "scripting", "storage", "power"],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'"
+  },
   "host_permissions": [
     "https://www.poderjudicial.es/*",
     "http://*/*",

@@ -128,49 +128,57 @@ $("btn-scan-upload").addEventListener("click", async () => {
   $("btn-scan-upload").classList.add("hidden");
   $("progress-text").textContent = `Consultando al servidor qué omitir (${items.length} enlaces)…`;
 
-  const check = await sendBg({
-    type: "CHECK_EXISTING",
-    items: items.map((it) => ({ key: it.key, ecli: it.ecli, roj: it.roj })),
-  });
-  const skipSet = new Set(check && check.ok ? check.skip : []);
-  const pending = items.filter((it) => !skipSet.has(it.key));
-
-  const sess = await chrome.storage.local.get(["nextDate", "delayMinSec", "delayMaxSec"]);
+  await sendBg({ type: "KEEP_AWAKE", active: true });
   let okCount = 0;
   let errCount = 0;
+  let skipCount = 0;
 
-  for (let i = 0; i < pending.length; i++) {
-    if (stopRequested) break;
-    const it = pending[i];
-    $("progress-text").textContent = `Enviando ${i + 1}/${pending.length} (omitidas ya indexadas: ${skipSet.size})…`;
-    const up = await sendBg({ type: "UPLOAD_PDF_URL", pdfUrl: it.url, filename: it.filename });
-    if (up && up.ok) {
-      okCount++;
-    } else {
-      errCount++;
-      setLog(`Aviso en ${it.filename}: ${(up && up.error) || "error"}`);
-    }
-    if (i < pending.length - 1 && !stopRequested) {
-      await sleepRandom(sess.delayMinSec, sess.delayMaxSec);
-    }
-  }
-
-  if (sess.nextDate && okCount > 0) {
-    await sendBg({
-      type: "REPORT_PROGRESS",
-      payload: {
-        fecha: sess.nextDate,
-        estado: "en_curso",
-        totalEncontradas: items.length,
-        totalDescargadas: okCount,
-        ultimaPagina: 1,
-      },
+  try {
+    const check = await sendBg({
+      type: "CHECK_EXISTING",
+      items: items.map((it) => ({ key: it.key, ecli: it.ecli, roj: it.roj })),
     });
+    const skipSet = new Set(check && check.ok ? check.skip : []);
+    skipCount = skipSet.size;
+    const pending = items.filter((it) => !skipSet.has(it.key));
+
+    const sess = await chrome.storage.local.get(["nextDate", "delayMinSec", "delayMaxSec"]);
+
+    for (let i = 0; i < pending.length; i++) {
+      if (stopRequested) break;
+      const it = pending[i];
+      $("progress-text").textContent = `Enviando ${i + 1}/${pending.length} (omitidas: ${skipCount} · PC despierto)…`;
+      const up = await sendBg({ type: "UPLOAD_PDF_URL", pdfUrl: it.url, filename: it.filename });
+      if (up && up.ok) {
+        okCount++;
+      } else {
+        errCount++;
+        setLog(`Aviso en ${it.filename}: ${(up && up.error) || "error"}`);
+      }
+      if (i < pending.length - 1 && !stopRequested) {
+        await sleepRandom(sess.delayMinSec, sess.delayMaxSec);
+      }
+    }
+
+    if (sess.nextDate && okCount > 0) {
+      await sendBg({
+        type: "REPORT_PROGRESS",
+        payload: {
+          fecha: sess.nextDate,
+          estado: "en_curso",
+          totalEncontradas: items.length,
+          totalDescargadas: okCount,
+          ultimaPagina: 1,
+        },
+      });
+    }
+  } finally {
+    await sendBg({ type: "KEEP_AWAKE", active: false });
+    $("btn-stop").classList.add("hidden");
+    $("btn-scan-upload").classList.remove("hidden");
   }
 
-  $("btn-stop").classList.add("hidden");
-  $("btn-scan-upload").classList.remove("hidden");
-  $("progress-text").textContent = `Hecho: ${okCount} subidas, ${skipSet.size} omitidas (ya existían), ${errCount} errores.`;
+  $("progress-text").textContent = `Hecho: ${okCount} subidas, ${skipCount} omitidas (ya existían), ${errCount} errores.`;
   setLog(stopRequested ? "Proceso detenido por ti." : "Página procesada. Los PDFs se borran en el servidor tras indexar.");
 });
 

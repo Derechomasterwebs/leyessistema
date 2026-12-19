@@ -8,7 +8,42 @@ async function getSession() {
 }
 
 function normalizeUrl(raw) {
-  return (raw || "").trim().replace(/\/+$/, "");
+  const cleaned = (raw || "").trim().replace(/\/+$/, "");
+  if (!cleaned) return "";
+  let parsed;
+  try {
+    parsed = new URL(cleaned);
+  } catch {
+    throw new Error("URL del servidor no válida.");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("La URL del servidor debe empezar por https:// o http://.");
+  }
+  return cleaned;
+}
+
+function isAllowedHttpUrl(raw) {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function setKeepAwake(active) {
+  if (!chrome.power) return;
+  if (active) {
+    // Nivel "system": evita que el PC se suspenda durante la subida activa
+    // sin forzar la pantalla encendida.
+    chrome.power.requestKeepAwake("system");
+  } else {
+    chrome.power.releaseKeepAwake();
+  }
+}
+
+if (chrome.runtime.onSuspend) {
+  chrome.runtime.onSuspend.addListener(() => setKeepAwake(false));
 }
 
 function authHeaders(token, extra = {}) {
@@ -21,6 +56,12 @@ function authHeaders(token, extra = {}) {
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   (async () => {
     try {
+      if (msg.type === "KEEP_AWAKE") {
+        setKeepAwake(Boolean(msg.active));
+        sendResponse({ ok: true, active: Boolean(msg.active) });
+        return;
+      }
+
       if (msg.type === "PAIR") {
         const serverUrl = normalizeUrl(msg.serverUrl);
         if (!serverUrl) throw new Error("Introduce la URL de tu servidor.");
@@ -43,6 +84,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       }
 
       if (msg.type === "UNPAIR") {
+        setKeepAwake(false);
         const { serverUrl, token } = await getSession();
         if (serverUrl && token) {
           await fetch(`${serverUrl}/api/v1/internal/cendoj/pair/revoke`, {
@@ -87,6 +129,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       }
 
       if (msg.type === "UPLOAD_PDF_URL") {
+        if (!isAllowedHttpUrl(msg.pdfUrl)) {
+          throw new Error("Enlace no válido (solo se permiten URLs http/https).");
+        }
         const { serverUrl, token } = await getSession();
         const pdfRes = await fetch(msg.pdfUrl, { credentials: "include" });
         if (!pdfRes.ok) {
