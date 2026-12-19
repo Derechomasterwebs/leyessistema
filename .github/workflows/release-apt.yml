@@ -60,8 +60,12 @@ jobs:
       - name: Empaquetar .deb (amd64 y arm64)
         run: |
           chmod +x packaging/scripts/*.sh
-          VERSION="${{ steps.meta.outputs.version }}" GOARCH=amd64 nfpm pkg --packager deb --target "dist/leyesserver_${{ steps.meta.outputs.version }}_amd64.deb"
-          VERSION="${{ steps.meta.outputs.version }}" GOARCH=arm64 nfpm pkg --packager deb --target "dist/leyesserver_${{ steps.meta.outputs.version }}_arm64.deb"
+          for ARCH in amd64 arm64; do
+            cp "dist/leyesserver_${ARCH}" dist/leyesserver
+            sed -e "s|\${GOARCH}|${ARCH}|g" -e "s|\${VERSION}|${{ steps.meta.outputs.version }}|g" nfpm.yaml > "/tmp/nfpm_${ARCH}.yaml"
+            nfpm pkg --config "/tmp/nfpm_${ARCH}.yaml" --packager deb --target "dist/leyesserver_${{ steps.meta.outputs.version }}_${ARCH}.deb"
+          done
+          rm -f dist/leyesserver
           ls -lh dist/*.deb
 
       - name: Publicar GitHub Release con los .deb

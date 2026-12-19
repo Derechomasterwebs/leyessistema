@@ -17,7 +17,7 @@ depends:
 recommends:
   - weasyprint
 contents:
-  - src: ./dist/leyesserver_${GOARCH}
+  - src: ./dist/leyesserver
     dst: /usr/bin/leyesserver
     file_info:
       mode: 0755
