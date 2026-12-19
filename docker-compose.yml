@@ -10,5 +10,19 @@ services:
     volumes:
       - leyesserver_data:/var/lib/leyesserver
 
+  cendoj-crawler:
+    build: ./extras/cendoj-crawler
+    container_name: leyesserver-cendoj
+    profiles: ["cendoj"]
+    restart: unless-stopped
+    depends_on:
+      - leyesserver
+    environment:
+      - LEYESSERVER_URL=http://leyesserver:8080
+      - LEYESSERVER_TOKEN=${LEYESSERVER_TOKEN:-}
+      - CENDOJ_ONE_SHOT=0
+      - CENDOJ_POLL_SECONDS=300
+    mem_limit: 768m
+
 volumes:
   leyesserver_data:

@@ -21,6 +21,7 @@ import (
 	"github.com/Derechomasterwebs/leyessistema/internal/assets"
 	"github.com/Derechomasterwebs/leyessistema/internal/auth"
 	"github.com/Derechomasterwebs/leyessistema/internal/boe"
+	"github.com/Derechomasterwebs/leyessistema/internal/cendoj"
 	"github.com/Derechomasterwebs/leyessistema/internal/config"
 	"github.com/Derechomasterwebs/leyessistema/internal/cronicas"
 	"github.com/Derechomasterwebs/leyessistema/internal/db"
@@ -51,6 +52,7 @@ type Server struct {
 	cronicas   *cronicas.Service
 	pdf        *pdf.Service
 	push       *push.Service
+	cendoj     *cendoj.Service
 
 	templates map[string]*template.Template
 	staticFS  http.Handler
@@ -72,6 +74,7 @@ func NewServer(
 	cronSvc *cronicas.Service,
 	pdfSvc *pdf.Service,
 	pushSvc *push.Service,
+	cendojSvc *cendoj.Service,
 ) (*Server, error) {
 	subStatic, err := fs.Sub(assets.FS, "static")
 	if err != nil {
@@ -103,6 +106,7 @@ func NewServer(
 		cronicas:      cronSvc,
 		pdf:           pdfSvc,
 		push:          pushSvc,
+		cendoj:        cendojSvc,
 		templates:     tmpls,
 		staticFS:      http.StripPrefix("/static/", http.FileServer(http.FS(subStatic))),
 		loginAttempts: map[string][]time.Time{},
@@ -137,6 +141,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/push/status", s.handlePushStatus)
 	mux.HandleFunc("POST /api/v1/push/subscribe", s.handlePushSubscribe)
 	mux.HandleFunc("POST /api/v1/push/unsubscribe", s.handlePushUnsubscribe)
+	mux.HandleFunc("GET /api/v1/internal/cendoj/next", s.requireAdminJSON(s.handleCendojNext))
+	mux.HandleFunc("POST /api/v1/internal/cendoj/progress", s.requireAdminJSON(s.handleCendojProgress))
+	mux.HandleFunc("POST /api/v1/internal/cendoj/ingest", s.requireAdminJSON(s.handleCendojIngest))
 	mux.HandleFunc("GET /leyes/", s.handleLegacyMarkdown)
 
 	// Admin (ephemeral CLI token auth)
@@ -147,6 +154,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/jobs/{job}", s.requireAdmin(s.handleAdminTriggerJob))
 	mux.HandleFunc("POST /admin/cronicas/upload", s.requireAdmin(s.handleAdminUploadCronica))
 	mux.HandleFunc("POST /admin/sentencias/upload", s.requireAdmin(s.handleAdminUploadSentencias))
+	mux.HandleFunc("POST /admin/cendoj/config", s.requireAdmin(s.handleAdminCendojSaveConfig))
+	mux.HandleFunc("POST /admin/cendoj/action", s.requireAdmin(s.handleAdminCendojAction))
 	mux.HandleFunc("POST /admin/config", s.requireAdmin(s.handleAdminSaveConfig))
 
 	// SSR pages

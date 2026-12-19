@@ -66,6 +66,96 @@
   </form>
 </div>
 
+<h2>Crawler diario opcional CENDOJ (complemento a la subida manual)</h2>
+<div class="articulo-card" style="margin-bottom:28px;">
+  <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px;">
+    {{if .Cendoj.Running}}
+      <span class="tag vigente">en ejecución</span>
+    {{else if .Cendoj.Cfg.Paused}}
+      <span class="tag derogada">pausado</span>
+    {{else if .Cendoj.Cfg.Enabled}}
+      <span class="tag vigente">activado</span>
+    {{else}}
+      <span class="tag">desactivado</span>
+    {{end}}
+    <span style="font-size:0.82rem;color:var(--text-muted);">
+      RAM libre: <strong>{{if ge .Cendoj.Resources.RAMAvailableMB 0}}{{.Cendoj.Resources.RAMAvailableMB}} MB{{else}}n/d{{end}}</strong> ·
+      Disco libre: <strong>{{if ge .Cendoj.Resources.DiskFreeMB 0}}{{.Cendoj.Resources.DiskFreeMB}} MB{{else}}n/d{{end}}</strong> ·
+      {{if .Cendoj.FitsNow}}<span style="color:#16a34a;font-weight:600;">cabe en recursos</span>{{else}}<span style="color:#dc2626;font-weight:600;">no cabe ahora ({{.Cendoj.FitReason}})</span>{{end}}
+    </span>
+  </div>
+  <p style="font-size:0.83rem;color:var(--text-muted);margin-top:0;">
+    Empieza en <code>hoy - {{.Cendoj.Cfg.LagDays}} días</code> priorizando siempre los días más recientes; cuando se pone al día retrocede hacia el histórico. Todo PDF se elimina tras extraer el texto. Go comprueba RAM y disco antes de activar el worker; si no cabe, omite la ejecución.
+    {{if .Cendoj.Cfg.PauseReason}}<br><strong>Motivo de pausa:</strong> {{.Cendoj.Cfg.PauseReason}}{{end}}
+    {{if .Cendoj.Cfg.LastSkipReason}}<br><strong>Última omisión por recursos:</strong> {{.Cendoj.Cfg.LastSkipReason}}{{end}}
+  </p>
+  <p style="font-size:0.82rem;color:var(--text-muted);margin-top:0;">
+    Completados: <strong>{{.Cendoj.CompletedCount}}</strong> · Pendientes: <strong>{{.Cendoj.PendingCount}}</strong> · Errores: <strong>{{.Cendoj.ErrorCount}}</strong> ·
+    Hoy: <strong>{{.Cendoj.Cfg.IngestedToday}}/{{.Cendoj.Cfg.MaxPerDay}}</strong> ·
+    Último día OK: <strong>{{if .Cendoj.LastCompletedDate}}{{.Cendoj.LastCompletedDate}}{{else}}—{{end}}</strong> ·
+    Cursor histórico: <strong>{{if .Cendoj.OldestDate}}{{.Cendoj.OldestDate}}{{else}}—{{end}}</strong>
+  </p>
+  <form method="post" action="/admin/cendoj/config" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin-bottom:12px;">
+    <label style="display:flex;align-items:center;gap:6px;font-size:0.84rem;">
+      <input type="checkbox" name="cendoj_enabled" value="1" {{if .Cendoj.Cfg.Enabled}}checked{{end}}> Crawler CENDOJ activo
+    </label>
+    <label style="display:flex;align-items:center;gap:6px;font-size:0.84rem;">
+      <input type="checkbox" name="cendoj_auto_schedule" value="1" {{if .Cendoj.Cfg.AutoSchedule}}checked{{end}}> Programar activación diaria
+    </label>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:0.83rem;">
+      <strong>Hora diaria (servidor)</strong>
+      <input type="time" name="cendoj_schedule_time" class="filter-input" value="{{.Cendoj.ScheduleHHMM}}">
+    </label>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:0.83rem;">
+      <strong>Desfase inicial (días)</strong>
+      <input type="number" name="cendoj_lag_days" class="filter-input" min="1" max="365" value="{{.Cendoj.Cfg.LagDays}}">
+    </label>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:0.83rem;">
+      <strong>Máx. sentencias/día</strong>
+      <input type="number" name="cendoj_max_per_day" class="filter-input" min="1" max="5000" value="{{.Cendoj.Cfg.MaxPerDay}}">
+    </label>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:0.83rem;">
+      <strong>Pausa mín/máx (seg)</strong>
+      <div style="display:flex;gap:6px;">
+        <input type="number" name="cendoj_delay_min_sec" class="filter-input" min="1" max="120" value="{{.Cendoj.Cfg.DelayMinSec}}" style="width:100%;">
+        <input type="number" name="cendoj_delay_max_sec" class="filter-input" min="1" max="180" value="{{.Cendoj.Cfg.DelayMaxSec}}" style="width:100%;">
+      </div>
+    </label>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:0.83rem;">
+      <strong>RAM libre mínima (MB)</strong>
+      <input type="number" name="cendoj_min_free_ram_mb" class="filter-input" min="0" value="{{.Cendoj.Cfg.MinFreeRAMMB}}">
+    </label>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:0.83rem;">
+      <strong>Disco libre mínimo (MB)</strong>
+      <input type="number" name="cendoj_min_free_disk_mb" class="filter-input" min="0" value="{{.Cendoj.Cfg.MinFreeDiskMB}}">
+    </label>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:0.83rem;">
+      <strong>Jurisdicciones (opcional)</strong>
+      <input type="text" name="cendoj_jurisdicciones" class="filter-input" value="{{.Cendoj.Cfg.Jurisdicciones}}" placeholder="Civil,Penal,Contencioso,Social">
+    </label>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:0.83rem;grid-column:1 / -1;">
+      <strong>Comando worker opcional (<code>worker_cmd</code>)</strong>
+      <input type="text" name="cendoj_worker_cmd" class="filter-input" value="{{.Cendoj.Cfg.WorkerCmd}}" placeholder="/opt/leyesserver-cendoj/venv/bin/python /opt/leyesserver-cendoj/crawler.py">
+    </label>
+    <div style="grid-column:1 / -1;display:flex;justify-content:flex-end;">
+      <button type="submit" class="nav-pill active">Guardar crawler CENDOJ</button>
+    </div>
+  </form>
+  <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+    <form method="post" action="/admin/cendoj/action"><input type="hidden" name="action" value="run"><button type="submit" class="nav-pill">▶ Ejecutar ahora (si cabe)</button></form>
+    {{if .Cendoj.Cfg.Paused}}
+    <form method="post" action="/admin/cendoj/action"><input type="hidden" name="action" value="resume"><button type="submit" class="nav-pill">↺ Reanudar</button></form>
+    {{else}}
+    <form method="post" action="/admin/cendoj/action"><input type="hidden" name="action" value="pause"><button type="submit" class="nav-pill">⏸ Pausar</button></form>
+    {{end}}
+    <form method="post" action="/admin/cendoj/action" style="display:inline-flex;gap:6px;align-items:center;">
+      <input type="hidden" name="action" value="force_date">
+      <input type="date" name="fecha" class="filter-input" required>
+      <button type="submit" class="nav-pill">Forzar día</button>
+    </form>
+  </div>
+</div>
+
 <h2>Configuración de APIs y sistema</h2>
 <div class="articulo-card" style="margin-bottom:28px;">
   <p style="font-size:0.86rem;color:var(--text-muted);margin-top:0;">

@@ -17,6 +17,7 @@ import (
 	"github.com/Derechomasterwebs/leyessistema/internal/aliasia"
 	"github.com/Derechomasterwebs/leyessistema/internal/auth"
 	"github.com/Derechomasterwebs/leyessistema/internal/boe"
+	"github.com/Derechomasterwebs/leyessistema/internal/cendoj"
 	"github.com/Derechomasterwebs/leyessistema/internal/config"
 	"github.com/Derechomasterwebs/leyessistema/internal/cronicas"
 	"github.com/Derechomasterwebs/leyessistema/internal/db"
@@ -124,11 +125,12 @@ func cmdServe(args []string) {
 	cronSvc := cronicas.NewService(database, cfg)
 	pdfSvc := pdf.NewService(cfg.WeasyPrintBin, cfg.PDFCacheDir)
 	pushSvc := push.NewService(database, cfg.SiteURL)
+	cendojSvc := cendoj.NewService(database, authStore, cfg.DataDir, cfg.ListenAddr)
 	syncEng.SetOnLawUpdated(func(ctx context.Context, idBoe string) {
 		_ = pushSvc.NotifyLaw(ctx, idBoe)
 	})
 
-	srv, err := web.NewServer(cfg, Version, database, authStore, searchSvc, syncEng, remSvc, aliasSvc, cronSvc, pdfSvc, pushSvc)
+	srv, err := web.NewServer(cfg, Version, database, authStore, searchSvc, syncEng, remSvc, aliasSvc, cronSvc, pdfSvc, pushSvc, cendojSvc)
 	if err != nil {
 		log.Fatalf("error iniciando servidor web: %v", err)
 	}
@@ -139,6 +141,7 @@ func cmdServe(args []string) {
 	if cfg.EnableScheduler && cfg.SyncInterval > 0 {
 		go runScheduler(ctx, cfg, database, authStore, syncEng, remSvc, aliasSvc, pdfSvc)
 	}
+	go cendojSvc.StartScheduler(ctx)
 
 	httpServer := &http.Server{
 		Addr:              cfg.ListenAddr,

@@ -154,6 +154,7 @@ func (s *Server) handleAdminDashboard(w http.ResponseWriter, r *http.Request) {
 		GroqReady      bool
 		GroqMasked     string
 		Cfg            any
+		Cendoj         any
 		Flash          string
 		Stats          any
 		Runs           []runRow
@@ -164,6 +165,7 @@ func (s *Server) handleAdminDashboard(w http.ResponseWriter, r *http.Request) {
 		GroqReady:      s.cfg.GroqAPIKey != "",
 		GroqMasked:     groqMasked,
 		Cfg:            s.cfg,
+		Cendoj:         s.cendoj.Status(ctx, time.Now()),
 		Flash:          r.URL.Query().Get("msg"),
 		Stats:          stats,
 		Runs:           runs,

@@ -9,6 +9,7 @@ import (
 	"github.com/Derechomasterwebs/leyessistema/internal/aliasia"
 	"github.com/Derechomasterwebs/leyessistema/internal/auth"
 	"github.com/Derechomasterwebs/leyessistema/internal/boe"
+	"github.com/Derechomasterwebs/leyessistema/internal/cendoj"
 	"github.com/Derechomasterwebs/leyessistema/internal/config"
 	"github.com/Derechomasterwebs/leyessistema/internal/cronicas"
 	"github.com/Derechomasterwebs/leyessistema/internal/db"
@@ -36,9 +37,10 @@ func TestHandlerRegistersAllRoutesWithoutPanic(t *testing.T) {
 	defer database.Close()
 
 	boeClient := boe.NewClient(4)
+	authStore := auth.NewStore(database)
 	srv, err := web.NewServer(
 		cfg, "test", database,
-		auth.NewStore(database),
+		authStore,
 		search.NewService(database),
 		syncpkg.NewEngine(database, boeClient, cfg),
 		remisiones.NewService(database, boeClient),
@@ -46,6 +48,7 @@ func TestHandlerRegistersAllRoutesWithoutPanic(t *testing.T) {
 		cronicas.NewService(database, cfg),
 		pdf.NewService("weasyprint", cfg.PDFCacheDir),
 		push.NewService(database, cfg.SiteURL),
+		cendoj.NewService(database, authStore, cfg.DataDir, ":8080"),
 	)
 	if err != nil {
 		t.Fatalf("new server: %v", err)
