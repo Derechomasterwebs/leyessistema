@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
   "name": "leyesserver — Asistente CENDOJ",
-  "version": "1.0.0",
-  "description": "Vincula tu sesión de Edge con leyesserver para rellenar fechas del CENDOJ, omitir sentencias ya indexadas y subir PDFs directamente (tú mantienes el control ante cualquier aviso o verificación).",
-  "permissions": ["activeTab", "scripting", "storage", "power"],
+  "version": "1.1.0",
+  "description": "Vincula tu sesión de Edge con leyesserver para operar en modo autopiloto (ventana dedicada) o asistido en el CENDOJ, omitiendo sentencias ya indexadas y pausándose si hay verificación manual.",
+  "permissions": ["activeTab", "scripting", "storage", "power", "alarms"],
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'none'"
   },

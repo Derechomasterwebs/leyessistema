@@ -1,10 +1,41 @@
 // Service worker de la extensión Edge para leyesserver.
-// Se encarga de todas las peticiones hacia tu servidor (sin bloqueos CORS)
-// y de descargar cada PDF en memoria del navegador para subirlo directo
-// a /api/v1/internal/cendoj/ingest sin llenar tu carpeta de Descargas.
+// Gestiona la vinculación por sesión, la subida sin CORS de PDFs y el modo
+// «Autopiloto» en una ÚNICA ventana dedicada de Edge (nunca toca tus otras
+// ventanas ni pestañas). Si aparece una verificación/CAPTCHA visible, NO cierra
+// ni cancela la sesión: se pausa, enfoca la ventana dedicada y espera a que
+// pulses «Seguir».
+
+const CENDOJ_SEARCH_URL = "https://www.poderjudicial.es/search/indexAN.jsp";
+const ALARM_NAME = "leyesserver_autopilot_tick";
+
+let apBusy = false;
+let apStopRequested = false;
 
 async function getSession() {
-  return await chrome.storage.local.get(["serverUrl", "token", "expiresAt", "nextDate", "delayMinSec", "delayMaxSec"]);
+  return await chrome.storage.local.get([
+    "serverUrl",
+    "token",
+    "expiresAt",
+    "nextDate",
+    "delayMinSec",
+    "delayMaxSec",
+    "autopilotEnabled",
+    "autopilotState",
+    "autopilotMessage",
+    "autopilotWindowId",
+    "autopilotTabId",
+    "autopilotFecha",
+    "autopilotPage",
+    "autopilotUploaded",
+    "autopilotSkipped",
+    "autopilotErrors",
+    "autopilotFound",
+    "autopilotRemaining",
+  ]);
+}
+
+async function setAutopilot(patch) {
+  await chrome.storage.local.set(patch);
 }
 
 function normalizeUrl(raw) {
@@ -34,16 +65,11 @@ function isAllowedHttpUrl(raw) {
 function setKeepAwake(active) {
   if (!chrome.power) return;
   if (active) {
-    // Nivel "system": evita que el PC se suspenda durante la subida activa
-    // sin forzar la pantalla encendida.
+    // Nivel "system": evita la suspensión mientras trabaja sin forzar la pantalla.
     chrome.power.requestKeepAwake("system");
   } else {
     chrome.power.releaseKeepAwake();
   }
-}
-
-if (chrome.runtime.onSuspend) {
-  chrome.runtime.onSuspend.addListener(() => setKeepAwake(false));
 }
 
 function authHeaders(token, extra = {}) {
@@ -53,12 +79,454 @@ function authHeaders(token, extra = {}) {
   };
 }
 
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+function sleepRandom(minSec, maxSec) {
+  const low = Math.max(1, Number(minSec) || 4);
+  const high = Math.max(low, Number(maxSec) || 8);
+  return sleep((low + Math.random() * (high - low)) * 1000);
+}
+
+if (chrome.runtime.onSuspend) {
+  chrome.runtime.onSuspend.addListener(() => setKeepAwake(false));
+}
+
+// Si cierras manualmente la ventana dedicada, el autopiloto se detiene limpio.
+chrome.windows.onRemoved.addListener(async (winId) => {
+  const s = await getSession();
+  if (s.autopilotWindowId && s.autopilotWindowId === winId) {
+    apStopRequested = true;
+    setKeepAwake(false);
+    await setAutopilot({
+      autopilotWindowId: null,
+      autopilotTabId: null,
+      autopilotState: s.autopilotEnabled ? "idle" : "off",
+      autopilotMessage: "Ventana dedicada cerrada por ti.",
+    });
+  }
+});
+
+chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name !== ALARM_NAME) return;
+  const s = await getSession();
+  if (!s.autopilotEnabled || !s.token || !s.serverUrl) return;
+  if (s.autopilotState === "paused_captcha" || apBusy) return;
+  runAutopilotCycle(false).catch(() => {});
+});
+
+async function apiNextTask(serverUrl, token) {
+  const res = await fetch(`${serverUrl}/api/v1/internal/cendoj/next`, {
+    headers: authHeaders(token),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+async function apiCheckExisting(serverUrl, token, items) {
+  const res = await fetch(`${serverUrl}/api/v1/internal/cendoj/check`, {
+    method: "POST",
+    headers: authHeaders(token, { "Content-Type": "application/json" }),
+    body: JSON.stringify({ items: items || [] }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+async function apiUploadPdfUrl(serverUrl, token, pdfUrl, filename) {
+  if (!isAllowedHttpUrl(pdfUrl)) {
+    throw new Error("Enlace no válido (solo se permiten URLs http/https).");
+  }
+  const pdfRes = await fetch(pdfUrl, { credentials: "include" });
+  if (!pdfRes.ok) {
+    throw new Error(`Descarga CENDOJ HTTP ${pdfRes.status}`);
+  }
+  const blob = await pdfRes.blob();
+  if (blob.size < 500) {
+    throw new Error("Respuesta demasiado pequeña (¿no es un PDF o pide verificación?).");
+  }
+  const safeName = (filename || "sentencia.pdf").replace(/[^\w.-]+/g, "_");
+  const fd = new FormData();
+  fd.append("pdf", blob, safeName.endsWith(".pdf") ? safeName : `${safeName}.pdf`);
+
+  const upRes = await fetch(`${serverUrl}/api/v1/internal/cendoj/ingest`, {
+    method: "POST",
+    headers: authHeaders(token),
+    body: fd,
+  });
+  const upData = await upRes.json().catch(() => ({}));
+  if (!upRes.ok) {
+    throw new Error(upData.error || `Subida HTTP ${upRes.status}`);
+  }
+  return upData;
+}
+
+async function apiReportProgress(serverUrl, token, payload) {
+  await fetch(`${serverUrl}/api/v1/internal/cendoj/progress`, {
+    method: "POST",
+    headers: authHeaders(token, { "Content-Type": "application/json" }),
+    body: JSON.stringify(payload || {}),
+  }).catch(() => {});
+}
+
+async function ensureDedicatedWindow(existingWinId, existingTabId) {
+  if (existingWinId && existingTabId) {
+    try {
+      const tab = await chrome.tabs.get(existingTabId);
+      if (tab && tab.windowId === existingWinId) {
+        return { windowId: existingWinId, tabId: existingTabId, created: false };
+      }
+    } catch {
+      // La ventana o pestaña dedicada ya no existe; crearemos una nueva.
+    }
+  }
+  const win = await chrome.windows.create({
+    url: CENDOJ_SEARCH_URL,
+    focused: false,
+    type: "normal",
+    width: 1120,
+    height: 820,
+  });
+  const tabId = win.tabs && win.tabs[0] ? win.tabs[0].id : null;
+  if (!tabId) throw new Error("No se pudo abrir la ventana dedicada de Edge.");
+  await setAutopilot({ autopilotWindowId: win.id, autopilotTabId: tabId });
+  await waitForTabComplete(tabId, 30000);
+  return { windowId: win.id, tabId, created: true };
+}
+
+async function waitForTabComplete(tabId, timeoutMs = 30000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      if (tab.status === "complete") {
+        await sleep(800);
+        return;
+      }
+    } catch {
+      return;
+    }
+    await sleep(400);
+  }
+}
+
+async function injectContent(tabId) {
+  await chrome.scripting.executeScript({
+    target: { tabId },
+    files: ["content.js"],
+  });
+}
+
+async function execInTab(tabId, fn, args = []) {
+  await injectContent(tabId);
+  const [{ result }] = await chrome.scripting.executeScript({
+    target: { tabId },
+    func: fn,
+    args,
+  });
+  return result;
+}
+
+async function pauseForCaptcha(windowId, reason) {
+  // NO cerramos la ventana ni cancelamos la tarea: enfocamos la ventana
+  // dedicada para que tú resuelvas la verificación y pulses «Seguir».
+  setKeepAwake(false);
+  await setAutopilot({
+    autopilotState: "paused_captcha",
+    autopilotMessage: reason,
+  });
+  if (windowId) {
+    try {
+      await chrome.windows.update(windowId, { focused: true });
+    } catch {
+      // Ignorar si la ventana fue cerrada.
+    }
+  }
+}
+
+async function runAutopilotCycle(isResume = false) {
+  if (apBusy) return;
+  apBusy = true;
+  apStopRequested = false;
+
+  try {
+    const s = await getSession();
+    if (!s.autopilotEnabled || !s.token || !s.serverUrl) {
+      await setAutopilot({ autopilotState: "off", autopilotMessage: "Autopiloto desactivado." });
+      return;
+    }
+
+    let fecha = s.autopilotFecha || "";
+    let pageNum = Number(s.autopilotPage) || 1;
+    let uploaded = Number(s.autopilotUploaded) || 0;
+    let skipped = Number(s.autopilotSkipped) || 0;
+    let errors = Number(s.autopilotErrors) || 0;
+    let found = Number(s.autopilotFound) || 0;
+    let remaining = Number(s.autopilotRemaining) || 50;
+    let delayMin = Number(s.delayMinSec) || 4;
+    let delayMax = Number(s.delayMaxSec) || 8;
+
+    if (!isResume || !fecha) {
+      await setAutopilot({ autopilotState: "checking", autopilotMessage: "Consultando cola CENDOJ en el servidor…" });
+      const task = await apiNextTask(s.serverUrl, s.token);
+      if (!task || !task.active) {
+        await setAutopilot({
+          autopilotState: "idle",
+          autopilotMessage: `En espera (${(task && task.reason) || "sin tareas"}).`,
+        });
+        return;
+      }
+      fecha = task.fecha;
+      pageNum = 1;
+      uploaded = 0;
+      skipped = 0;
+      errors = 0;
+      found = 0;
+      remaining = Number(task.remainingToday) || 50;
+      delayMin = Number(task.delayMinSec) || 4;
+      delayMax = Number(task.delayMaxSec) || 8;
+      await setAutopilot({
+        nextDate: fecha,
+        delayMinSec: delayMin,
+        delayMaxSec: delayMax,
+        autopilotFecha: fecha,
+        autopilotPage: pageNum,
+        autopilotUploaded: uploaded,
+        autopilotSkipped: skipped,
+        autopilotErrors: errors,
+        autopilotFound: found,
+        autopilotRemaining: remaining,
+      });
+    }
+
+    setKeepAwake(true);
+
+    const { windowId, tabId } = await ensureDedicatedWindow(s.autopilotWindowId, s.autopilotTabId);
+    if (apStopRequested) return;
+
+    await setAutopilot({ autopilotState: "working", autopilotMessage: `Abriendo CENDOJ para ${fecha}…` });
+    await execInTab(tabId, () => window.__leyesserverCendoj.acceptLegalNotice());
+    await sleep(600);
+
+    const checkNow = await execInTab(tabId, () => window.__leyesserverCendoj.detectVisibleCheck());
+    if (checkNow) {
+      await pauseForCaptcha(windowId, checkNow);
+      return;
+    }
+
+    // Si estamos en el formulario de búsqueda (no venimos ya de una página de resultados tras resolver CAPTCHA),
+    // rellenamos la fecha y lanzamos la búsqueda dentro de la ventana dedicada.
+    const onForm = await execInTab(tabId, () => window.__leyesserverCendoj.hasSearchForm());
+    const initialScan = await execInTab(tabId, () => window.__leyesserverCendoj.scanPdfLinks());
+    const hasResultsAlready = Boolean(initialScan && initialScan.ok && (initialScan.items || []).length > 0);
+
+    if (onForm && (!isResume || !hasResultsAlready)) {
+      await setAutopilot({ autopilotMessage: `Buscando ${fecha} en la ventana dedicada…` });
+      const fill = await execInTab(tabId, (d) => window.__leyesserverCendoj.fillDateInputs(d), [fecha]);
+      if (!fill || !fill.ok) {
+        await pauseForCaptcha(windowId, (fill && fill.error) || "No se encontraron campos de fecha.");
+        return;
+      }
+      const sub = await execInTab(tabId, () => window.__leyesserverCendoj.submitSearch());
+      if (!sub || !sub.ok) {
+        await pauseForCaptcha(windowId, (sub && sub.error) || "No se encontró el botón Buscar.");
+        return;
+      }
+      await waitForTabComplete(tabId, 30000);
+      await sleep(1000);
+    }
+
+    // Bucle de páginas de resultados dentro de la ventana dedicada.
+    while (!apStopRequested && uploaded < remaining) {
+      const scan = await execInTab(tabId, () => window.__leyesserverCendoj.scanPdfLinks());
+      if (scan && scan.blocked) {
+        await pauseForCaptcha(windowId, scan.error);
+        return;
+      }
+      const items = (scan && scan.items) || [];
+      if (items.length === 0 && pageNum === 1) {
+        await apiReportProgress(s.serverUrl, s.token, {
+          fecha,
+          estado: "sin_resultados",
+          totalEncontradas: 0,
+          totalDescargadas: 0,
+          ultimaPagina: 0,
+        });
+        await setAutopilot({
+          autopilotState: "idle",
+          autopilotFecha: "",
+          autopilotMessage: `${fecha}: sin resultados.`,
+        });
+        try {
+          await chrome.windows.remove(windowId);
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
+      found += items.length;
+      const check = await apiCheckExisting(
+        s.serverUrl,
+        s.token,
+        items.map((it) => ({ key: it.key, ecli: it.ecli, roj: it.roj }))
+      );
+      const skipSet = new Set(check.skip || []);
+      skipped += skipSet.size;
+      const pending = items.filter((it) => !skipSet.has(it.key));
+
+      for (let i = 0; i < pending.length; i++) {
+        if (apStopRequested || uploaded >= remaining) break;
+        const it = pending[i];
+        await setAutopilot({
+          autopilotState: "working",
+          autopilotUploaded: uploaded,
+          autopilotSkipped: skipped,
+          autopilotErrors: errors,
+          autopilotFound: found,
+          autopilotPage: pageNum,
+          autopilotMessage: `${fecha} pág. ${pageNum}: subiendo ${i + 1}/${pending.length} (omitidas ${skipped})…`,
+        });
+        try {
+          await apiUploadPdfUrl(s.serverUrl, s.token, it.url, it.filename);
+          uploaded++;
+        } catch (err) {
+          errors++;
+          await setAutopilot({
+            autopilotErrors: errors,
+            autopilotMessage: `Aviso en ${it.filename}: ${err?.message || err}`,
+          });
+        }
+        if (i < pending.length - 1 && !apStopRequested && uploaded < remaining) {
+          await sleepRandom(delayMin, delayMax);
+        }
+      }
+
+      await apiReportProgress(s.serverUrl, s.token, {
+        fecha,
+        estado: "en_curso",
+        totalEncontradas: found,
+        totalDescargadas: uploaded,
+        ultimaPagina: pageNum,
+      });
+
+      if (uploaded >= remaining) {
+        await setAutopilot({
+          autopilotState: "idle",
+          autopilotUploaded: uploaded,
+          autopilotSkipped: skipped,
+          autopilotErrors: errors,
+          autopilotMessage: `Cuota diaria alcanzada en ${fecha} (${uploaded} subidas, ${skipped} omitidas).`,
+        });
+        return;
+      }
+
+      const nextRes = await execInTab(tabId, () => window.__leyesserverCendoj.goNextPage());
+      if (nextRes && nextRes.blocked) {
+        await pauseForCaptcha(windowId, nextRes.error);
+        return;
+      }
+      if (!nextRes || !nextRes.moved) {
+        break;
+      }
+      pageNum++;
+      await setAutopilot({ autopilotPage: pageNum, autopilotMessage: `${fecha}: cargando página ${pageNum}…` });
+      await waitForTabComplete(tabId, 30000);
+      await sleep(1000);
+    }
+
+    if (apStopRequested) {
+      await setAutopilot({
+        autopilotState: "idle",
+        autopilotMessage: `Detenido por ti (${uploaded} subidas, ${skipped} omitidas).`,
+      });
+      return;
+    }
+
+    await apiReportProgress(s.serverUrl, s.token, {
+      fecha,
+      estado: "completado",
+      totalEncontradas: found,
+      totalDescargadas: uploaded,
+      ultimaPagina: pageNum,
+    });
+    await setAutopilot({
+      autopilotState: "idle",
+      autopilotFecha: "",
+      autopilotUploaded: uploaded,
+      autopilotSkipped: skipped,
+      autopilotErrors: errors,
+      autopilotMessage: `${fecha} completado: ${uploaded} subidas, ${skipped} omitidas, ${errors} errores.`,
+    });
+    try {
+      await chrome.windows.remove(windowId);
+    } catch {
+      // ignore
+    }
+  } catch (err) {
+    await setAutopilot({
+      autopilotState: "paused_captcha",
+      autopilotMessage: `Pausado por error: ${err?.message || String(err)}. Puedes revisar la ventana y pulsar «Seguir».`,
+    });
+  } finally {
+    apBusy = false;
+    const after = await getSession();
+    if (after.autopilotState !== "working") {
+      setKeepAwake(false);
+    }
+  }
+}
+
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   (async () => {
     try {
       if (msg.type === "KEEP_AWAKE") {
         setKeepAwake(Boolean(msg.active));
         sendResponse({ ok: true, active: Boolean(msg.active) });
+        return;
+      }
+
+      if (msg.type === "AUTOPILOT_START") {
+        const s = await getSession();
+        if (!s.serverUrl || !s.token) {
+          throw new Error("Primero vincula la extensión con /admin.");
+        }
+        await setAutopilot({
+          autopilotEnabled: true,
+          autopilotState: "checking",
+          autopilotMessage: "Iniciando autopiloto en ventana dedicada…",
+        });
+        chrome.alarms.create(ALARM_NAME, { periodInMinutes: 5 });
+        runAutopilotCycle(false).catch(() => {});
+        sendResponse({ ok: true });
+        return;
+      }
+
+      if (msg.type === "AUTOPILOT_RESUME") {
+        await setAutopilot({
+          autopilotEnabled: true,
+          autopilotState: "working",
+          autopilotMessage: "Reanudando en la ventana dedicada…",
+        });
+        chrome.alarms.create(ALARM_NAME, { periodInMinutes: 5 });
+        runAutopilotCycle(true).catch(() => {});
+        sendResponse({ ok: true });
+        return;
+      }
+
+      if (msg.type === "AUTOPILOT_STOP") {
+        apStopRequested = true;
+        chrome.alarms.clear(ALARM_NAME);
+        setKeepAwake(false);
+        await setAutopilot({
+          autopilotEnabled: false,
+          autopilotState: "off",
+          autopilotMessage: "Autopiloto detenido.",
+        });
+        sendResponse({ ok: true });
         return;
       }
 
@@ -84,6 +552,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       }
 
       if (msg.type === "UNPAIR") {
+        apStopRequested = true;
+        chrome.alarms.clear(ALARM_NAME);
         setKeepAwake(false);
         const { serverUrl, token } = await getSession();
         if (serverUrl && token) {
@@ -92,79 +562,52 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
             headers: authHeaders(token),
           }).catch(() => {});
         }
-        await chrome.storage.local.remove(["token", "expiresAt", "nextDate"]);
+        await chrome.storage.local.remove([
+          "token",
+          "expiresAt",
+          "nextDate",
+          "autopilotEnabled",
+          "autopilotState",
+          "autopilotMessage",
+          "autopilotFecha",
+          "autopilotWindowId",
+          "autopilotTabId",
+        ]);
         sendResponse({ ok: true });
         return;
       }
 
       if (msg.type === "NEXT_TASK") {
         const { serverUrl, token } = await getSession();
-        const res = await fetch(`${serverUrl}/api/v1/internal/cendoj/next`, {
-          headers: authHeaders(token),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-        if (data.active && data.fecha) {
+        const task = await apiNextTask(serverUrl, token);
+        if (task.active && task.fecha) {
           await chrome.storage.local.set({
-            nextDate: data.fecha,
-            delayMinSec: data.delayMinSec || 4,
-            delayMaxSec: data.delayMaxSec || 8,
+            nextDate: task.fecha,
+            delayMinSec: task.delayMinSec || 4,
+            delayMaxSec: task.delayMaxSec || 8,
           });
         }
-        sendResponse({ ok: true, task: data });
+        sendResponse({ ok: true, task });
         return;
       }
 
       if (msg.type === "CHECK_EXISTING") {
         const { serverUrl, token } = await getSession();
-        const res = await fetch(`${serverUrl}/api/v1/internal/cendoj/check`, {
-          method: "POST",
-          headers: authHeaders(token, { "Content-Type": "application/json" }),
-          body: JSON.stringify({ items: msg.items || [] }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        const data = await apiCheckExisting(serverUrl, token, msg.items || []);
         sendResponse({ ok: true, skip: data.skip || [], existingCount: data.existingCount || 0 });
         return;
       }
 
       if (msg.type === "UPLOAD_PDF_URL") {
-        if (!isAllowedHttpUrl(msg.pdfUrl)) {
-          throw new Error("Enlace no válido (solo se permiten URLs http/https).");
-        }
         const { serverUrl, token } = await getSession();
-        const pdfRes = await fetch(msg.pdfUrl, { credentials: "include" });
-        if (!pdfRes.ok) {
-          throw new Error(`Descarga CENDOJ HTTP ${pdfRes.status}`);
-        }
-        const blob = await pdfRes.blob();
-        if (blob.size < 500) {
-          throw new Error("Respuesta demasiado pequeña (¿no es un PDF o pide verificación?).");
-        }
-        const filename = (msg.filename || "sentencia.pdf").replace(/[^\w.-]+/g, "_");
-        const fd = new FormData();
-        fd.append("pdf", blob, filename.endsWith(".pdf") ? filename : `${filename}.pdf`);
-
-        const upRes = await fetch(`${serverUrl}/api/v1/internal/cendoj/ingest`, {
-          method: "POST",
-          headers: authHeaders(token),
-          body: fd,
-        });
-        const upData = await upRes.json().catch(() => ({}));
-        if (!upRes.ok) {
-          throw new Error(upData.error || `Subida HTTP ${upRes.status}`);
-        }
-        sendResponse({ ok: true, result: upData });
+        const result = await apiUploadPdfUrl(serverUrl, token, msg.pdfUrl, msg.filename);
+        sendResponse({ ok: true, result });
         return;
       }
 
       if (msg.type === "REPORT_PROGRESS") {
         const { serverUrl, token } = await getSession();
-        await fetch(`${serverUrl}/api/v1/internal/cendoj/progress`, {
-          method: "POST",
-          headers: authHeaders(token, { "Content-Type": "application/json" }),
-          body: JSON.stringify(msg.payload || {}),
-        }).catch(() => {});
+        await apiReportProgress(serverUrl, token, msg.payload || {});
         sendResponse({ ok: true });
         return;
       }

@@ -17,6 +17,13 @@ Extensión ligera (Manifest V3, sin compilación) que trabaja **en equipo** con 
 
 ## Uso diario
 
+### Opción A — Autopiloto (ventana dedicada)
+1. Pulsa **▶ Iniciar autopiloto** en la extensión.
+2. Se abrirá **una ventana dedicada de Edge** (la extensión **solo** controla esa ventana, nunca tus otras pestañas).
+3. Consulta la cola `hoy - 14 días` del servidor, rellena la fecha, busca, omite sentencias ya indexadas, descarga los PDFs en memoria, los sube a `leyesserver` y mantiene el PC despierto (`chrome.power`) mientras trabaja.
+4. Si el CENDOJ muestra un **CAPTCHA o verificación visible**, **no cancela ni cierra la ventana**: se pausa, trae esa ventana al frente para que la resuelvas tú y muestra el botón **▶ Seguir**.
+
+### Opción B — Modo manual en tu pestaña
 1. Pulsa **Pedir siguiente día** (el servidor coordina la misma cola `hoy - 14 días` que usa el crawler).
 2. En la pestaña del buscador del CENDOJ, pulsa **Rellenar fecha en CENDOJ** y lanza la búsqueda.
 3. Cuando veas los resultados, pulsa **Enviar PDFs de esta página**.

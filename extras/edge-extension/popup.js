@@ -28,8 +28,51 @@ async function ensureContentScript(tabId) {
   });
 }
 
+function renderAutopilot(s) {
+  const state = s.autopilotState || (s.autopilotEnabled ? "idle" : "off");
+  const msg = s.autopilotMessage || "Abre una ventana aparte de Edge y solo controla esa ventana.";
+  $("ap-msg").textContent = msg;
+
+  const badge = $("ap-badge");
+  const btnStart = $("btn-ap-start");
+  const btnResume = $("btn-ap-resume");
+  const btnStop = $("btn-ap-stop");
+
+  btnStart.classList.add("hidden");
+  btnResume.classList.add("hidden");
+  btnStop.classList.add("hidden");
+
+  if (state === "paused_captcha") {
+    badge.textContent = "Pausado";
+    badge.className = "badge warn";
+    btnResume.classList.remove("hidden");
+    btnStop.classList.remove("hidden");
+  } else if (state === "working" || state === "checking") {
+    badge.textContent = state === "working" ? "Trabajando" : "Consultando";
+    badge.className = "badge on";
+    btnStop.classList.remove("hidden");
+  } else if (s.autopilotEnabled) {
+    badge.textContent = "En espera";
+    badge.className = "badge on";
+    btnStart.classList.remove("hidden");
+    btnStop.classList.remove("hidden");
+  } else {
+    badge.textContent = "Inactivo";
+    badge.className = "badge off";
+    btnStart.classList.remove("hidden");
+  }
+}
+
 async function refreshUI() {
-  const s = await chrome.storage.local.get(["serverUrl", "token", "expiresAt", "nextDate"]);
+  const s = await chrome.storage.local.get([
+    "serverUrl",
+    "token",
+    "expiresAt",
+    "nextDate",
+    "autopilotEnabled",
+    "autopilotState",
+    "autopilotMessage",
+  ]);
   if (s.serverUrl) $("server-url").value = s.serverUrl;
   const linked = Boolean(s.serverUrl && s.token);
   $("pair-section").classList.toggle("hidden", linked);
@@ -40,8 +83,13 @@ async function refreshUI() {
     $("linked-url").textContent = s.serverUrl;
     $("linked-exp").textContent = s.expiresAt ? new Date(s.expiresAt).toLocaleString("es-ES") : "12h";
     $("next-date").textContent = s.nextDate || "—";
+    renderAutopilot(s);
   }
 }
+
+chrome.storage.onChanged.addListener(() => {
+  refreshUI().catch(() => {});
+});
 
 $("btn-pair").addEventListener("click", async () => {
   const serverUrl = $("server-url").value.trim();
@@ -61,6 +109,32 @@ $("btn-unpair").addEventListener("click", async () => {
   stopRequested = true;
   await sendBg({ type: "UNPAIR" });
   setLog("Sesión desvinculada y revocada en el servidor.");
+  await refreshUI();
+});
+
+$("btn-ap-start").addEventListener("click", async () => {
+  const res = await sendBg({ type: "AUTOPILOT_START" });
+  if (!res || !res.ok) {
+    setLog(`Error: ${(res && res.error) || "no se pudo iniciar el autopiloto"}`);
+    return;
+  }
+  setLog("Autopiloto iniciado en su propia ventana de Edge.");
+  await refreshUI();
+});
+
+$("btn-ap-resume").addEventListener("click", async () => {
+  const res = await sendBg({ type: "AUTOPILOT_RESUME" });
+  if (!res || !res.ok) {
+    setLog(`Error: ${(res && res.error) || "no se pudo reanudar"}`);
+    return;
+  }
+  setLog("Reanudando autopiloto en la ventana dedicada…");
+  await refreshUI();
+});
+
+$("btn-ap-stop").addEventListener("click", async () => {
+  await sendBg({ type: "AUTOPILOT_STOP" });
+  setLog("Autopiloto detenido.");
   await refreshUI();
 });
 

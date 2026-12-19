@@ -1,6 +1,8 @@
-// Script inyectado bajo demanda en la pestaña activa del CENDOJ.
+// Script inyectado bajo demanda en la pestaña activa o en la ventana dedicada
+// del modo autopiloto del CENDOJ.
 // Nunca resuelve ni evita CAPTCHAs: si detecta una verificación visible,
-// lo informa para que tú la resuelvas manualmente en tu navegador.
+// devuelve { blocked: true } para que el autopiloto se pause y espere a que tú
+// la resuelvas manualmente y pulses "Seguir".
 
 (() => {
   const rxECLI = /\b(ECLI:ES:[A-Z0-9]+:\d{4}:[A-Z0-9]+)\b/i;
@@ -19,10 +21,44 @@
     for (const sel of selectors) {
       const el = document.querySelector(sel);
       if (el && el.offsetParent !== null) {
-        return `Verificación visible detectada (${sel}). Resuélvela manualmente en Edge antes de continuar.`;
+        return `Verificación visible detectada (${sel}). Resuélvela manualmente en la ventana del autopiloto y pulsa «Seguir».`;
+      }
+    }
+    const visibleText = ((document.body && document.body.innerText) || "").toLowerCase();
+    for (const marker of [
+      "too many requests",
+      "acceso denegado",
+      "demasiadas peticiones",
+      "verify you are human",
+      "checking your browser",
+      "introduzca el código de verificación",
+    ]) {
+      if (visibleText.includes(marker)) {
+        return `Aviso/bloqueo visible detectado (${marker}). Revísalo en la ventana del autopiloto y pulsa «Seguir».`;
       }
     }
     return null;
+  }
+
+  function isVisible(el) {
+    if (!el) return false;
+    const style = window.getComputedStyle(el);
+    return style.display !== "none" && style.visibility !== "hidden" && el.offsetParent !== null;
+  }
+
+  function acceptLegalNotice() {
+    const candidates = Array.from(
+      document.querySelectorAll("button, input[type='button'], input[type='submit'], a")
+    );
+    for (const el of candidates) {
+      if (!isVisible(el)) continue;
+      const txt = (el.innerText || el.value || "").trim().toLowerCase();
+      if (txt === "aceptar" || txt.includes("aceptar condiciones") || el.id === "btnAceptar") {
+        el.click();
+        return { clicked: true };
+      }
+    }
+    return { clicked: false };
   }
 
   function isoToSpanish(iso) {
@@ -49,6 +85,27 @@
     return { ok: true, fechaEs: es };
   }
 
+  function submitSearch() {
+    const candidates = Array.from(
+      document.querySelectorAll("button, input[type='submit'], input[type='button']")
+    );
+    for (const el of candidates) {
+      if (!isVisible(el)) continue;
+      const txt = (el.innerText || el.value || "").trim().toLowerCase();
+      if (txt === "buscar" || el.id === "btnBuscar") {
+        el.click();
+        return { ok: true };
+      }
+    }
+    return { ok: false, error: "No se encontró el botón Buscar en CENDOJ." };
+  }
+
+  function hasSearchForm() {
+    const fromSel = "input[name*='FECHADESDE'], #FECHADESDE, input[id*='fechaDesde']";
+    const toSel = "input[name*='FECHAHASTA'], #FECHAHASTA, input[id*='fechaHasta']";
+    return Boolean(document.querySelector(fromSel) && document.querySelector(toSel));
+  }
+
   function scanPdfLinks() {
     const blocked = detectVisibleCheck();
     if (blocked) {
@@ -68,7 +125,11 @@
       const ecliMatch = rxECLI.exec(text);
       const rojMatch = rxROJ.exec(text);
       const key = href;
-      const base = (ecliMatch ? ecliMatch[1] : (rojMatch ? rojMatch[1].replace(/\s+/g, "_") : `cendoj_${items.length + 1}`));
+      const base = ecliMatch
+        ? ecliMatch[1]
+        : rojMatch
+          ? rojMatch[1].replace(/\s+/g, "_")
+          : `cendoj_${items.length + 1}`;
       items.push({
         key,
         url: href,
@@ -80,5 +141,34 @@
     return { ok: true, items };
   }
 
-  window.__leyesserverCendoj = { fillDateInputs, scanPdfLinks };
+  function goNextPage() {
+    const blocked = detectVisibleCheck();
+    if (blocked) {
+      return { ok: false, blocked: true, error: blocked };
+    }
+    const candidates = Array.from(document.querySelectorAll("a, button"));
+    for (const el of candidates) {
+      if (!isVisible(el)) continue;
+      const txt = (el.innerText || "").trim().toLowerCase();
+      const rel = (el.getAttribute("rel") || "").toLowerCase();
+      if (txt === "siguiente" || rel === "next") {
+        if (el.disabled || el.getAttribute("aria-disabled") === "true") {
+          return { ok: true, moved: false };
+        }
+        el.click();
+        return { ok: true, moved: true };
+      }
+    }
+    return { ok: true, moved: false };
+  }
+
+  window.__leyesserverCendoj = {
+    detectVisibleCheck,
+    acceptLegalNotice,
+    hasSearchForm,
+    fillDateInputs,
+    submitSearch,
+    scanPdfLinks,
+    goNextPage,
+  };
 })();

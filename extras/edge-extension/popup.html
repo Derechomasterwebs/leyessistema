@@ -30,10 +30,25 @@
       <div><strong>Fecha sugerida:</strong> <span id="next-date">—</span></div>
     </div>
 
+    <div class="card">
+      <div class="card-head">
+        <strong>Autopiloto (ventana dedicada)</strong>
+        <span id="ap-badge" class="badge off">Inactivo</span>
+      </div>
+      <p id="ap-msg" class="ap-msg">Abre una ventana aparte de Edge y solo controla esa ventana.</p>
+      <div class="actions">
+        <button id="btn-ap-start" class="primary">▶ Iniciar autopiloto</button>
+        <button id="btn-ap-resume" class="primary hidden">▶ Seguir (verificación resuelta)</button>
+        <button id="btn-ap-stop" class="danger hidden">⏹ Detener autopiloto</button>
+      </div>
+    </div>
+
+    <div class="divider"><span>o modo manual en tu pestaña</span></div>
+
     <div class="actions">
       <button id="btn-next">Pedir siguiente día</button>
       <button id="btn-fill">Rellenar fecha en CENDOJ</button>
-      <button id="btn-scan-upload" class="primary">Enviar PDFs de esta página</button>
+      <button id="btn-scan-upload">Enviar PDFs de esta página</button>
       <button id="btn-stop" class="danger hidden">Detener</button>
     </div>
 
