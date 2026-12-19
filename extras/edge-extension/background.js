@@ -151,11 +151,22 @@ async function isRealPdfBlob(blob) {
 }
 
 function findPdfLinkInHtml(htmlText, baseUrl) {
-  const re = /href\s*=\s*["']([^"']*(?:\.pdf|pdf[^"']*|download[^"']*|descarg[^"']*)[^"']*)["']/gi;
-  let m;
-  while ((m = re.exec(htmlText)) !== null) {
+  // 1. Real CENDOJ PDF container pattern (verified in ComputingVictor/MCP-CENDOJ):
+  //    <object data="...accessToPDF...">, <embed src="...accessToPDF...">,
+  //    <a href="...accessToPDF...">, <iframe src="...accessToPDF...">
+  const patterns = [
+    /<object[^>]+data\s*=\s*["']([^"']*accessToPDF[^"']*)["']/i,
+    /<embed[^>]+src\s*=\s*["']([^"']*accessToPDF[^"']*)["']/i,
+    /<a[^>]+href\s*=\s*["']([^"']*accessToPDF[^"']*)["']/i,
+    /<iframe[^>]+src\s*=\s*["']([^"']*accessToPDF[^"']*)["']/i,
+    /href\s*=\s*["']([^"']*(?:\.pdf|download[^"']*|descarg[^"']*)[^"']*)["']/i,
+  ];
+  for (const re of patterns) {
+    const m = re.exec(htmlText);
+    if (!m || !m[1]) continue;
+    const raw = m[1].replace(/&amp;/g, "&").trim();
     try {
-      const resolved = new URL(m[1], baseUrl).href;
+      const resolved = new URL(raw, baseUrl).href;
       if (isAllowedHttpUrl(resolved) && resolved !== baseUrl) {
         return resolved;
       }
@@ -176,7 +187,7 @@ async function fetchRealPdfBlob(pdfUrl, allowFollowHtml = true) {
   if (await isRealPdfBlob(blob)) {
     return blob;
   }
-  if (allowFollowHtml && ctype.includes("text/html")) {
+  if (allowFollowHtml && (ctype.includes("text/html") || !ctype)) {
     const htmlText = await blob.text();
     const nested = findPdfLinkInHtml(htmlText, pdfRes.url || pdfUrl);
     if (nested) {
@@ -184,7 +195,7 @@ async function fetchRealPdfBlob(pdfUrl, allowFollowHtml = true) {
     }
   }
   throw new Error(
-    `El enlace no devolvió un PDF real (${ctype || "tipo desconocido"}) — parece una página HTML o aviso de CENDOJ.`
+    `El enlace no devolvió un PDF real (${ctype || "tipo desconocido"}) — no se encontró accessToPDF dentro.`
   );
 }
 
@@ -292,6 +303,59 @@ async function pauseForCaptcha(windowId, reason) {
   }
 }
 
+async function waitForResultsReady(tabId, timeoutMs = 45000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const st = await execInTab(tabId, () => window.__leyesserverCendoj.getResultsState());
+      if (st && (st.state === "blocked" || st.state === "ready" || st.state === "empty")) {
+        return st;
+      }
+    } catch {
+      // Puede estar recargando la pestaña; reintentar.
+    }
+    await sleep(700);
+  }
+  return { state: "timeout" };
+}
+
+async function advanceCendojPage(tabId, targetPage) {
+  // CENDOJ pagina mediante la función JS goToPage('jurisprudencia', target)
+  // (verificado en ComputingVictor/MCP-CENDOJ). Ejecutamos en world:"MAIN" solo
+  // para invocar el paginador nativo de la propia página dentro de la ventana dedicada.
+  let jumped = false;
+  try {
+    const [{ result }] = await chrome.scripting.executeScript({
+      target: { tabId },
+      world: "MAIN",
+      func: (target) => {
+        if (typeof window.goToPage === "function") {
+          window.goToPage("jurisprudencia", target);
+          return true;
+        }
+        return false;
+      },
+      args: [targetPage],
+    });
+    jumped = Boolean(result);
+  } catch {
+    jumped = false;
+  }
+  if (!jumped) {
+    const fb = await execInTab(tabId, (t) => window.__leyesserverCendoj.triggerGotopageInput(t), [targetPage]);
+    if (fb && fb.blocked) return { blocked: true, error: fb.error };
+    if (!fb || !fb.moved) return { moved: false };
+  }
+  await sleep(1000);
+  const st = await waitForResultsReady(tabId, 30000);
+  if (st.state === "blocked") return { blocked: true, error: st.error };
+  const currentPage = await execInTab(tabId, () => window.__leyesserverCendoj.getCurrentPageNumber());
+  if (currentPage !== targetPage) {
+    return { moved: false };
+  }
+  return { moved: true };
+}
+
 async function runAutopilotCycle(isResume = false) {
   if (apBusy) return;
   apBusy = true;
@@ -313,6 +377,7 @@ async function runAutopilotCycle(isResume = false) {
     let found = Number(s.autopilotFound) || 0;
     let delayMin = Number(s.delayMinSec) || 4;
     let delayMax = Number(s.delayMaxSec) || 8;
+    let jurisdicciones = "";
 
     if (!isResume || !fecha) {
       await setAutopilot({ autopilotState: "checking", autopilotMessage: "Consultando cola CENDOJ en el servidor…" });
@@ -333,6 +398,7 @@ async function runAutopilotCycle(isResume = false) {
       found = 0;
       delayMin = Number(task.delayMinSec) || 4;
       delayMax = Number(task.delayMaxSec) || 8;
+      jurisdicciones = task.jurisdicciones || "";
       await setAutopilot({
         nextDate: fecha,
         delayMinSec: delayMin,
@@ -362,8 +428,6 @@ async function runAutopilotCycle(isResume = false) {
       return;
     }
 
-    // Si estamos en el formulario de búsqueda (no venimos ya de una página de resultados tras resolver CAPTCHA),
-    // rellenamos la fecha y lanzamos la búsqueda dentro de la ventana dedicada.
     const onForm = await execInTab(tabId, () => window.__leyesserverCendoj.hasSearchForm());
     const initialScan = await execInTab(tabId, () => window.__leyesserverCendoj.scanPdfLinks());
     const hasResultsAlready = Boolean(initialScan && initialScan.ok && (initialScan.items || []).length > 0);
@@ -375,13 +439,44 @@ async function runAutopilotCycle(isResume = false) {
         await pauseForCaptcha(windowId, (fill && fill.error) || "No se encontraron campos de fecha.");
         return;
       }
+      if (jurisdicciones) {
+        await execInTab(tabId, (j) => window.__leyesserverCendoj.selectJurisdictions(j), [jurisdicciones]);
+      }
       const sub = await execInTab(tabId, () => window.__leyesserverCendoj.submitSearch());
       if (!sub || !sub.ok) {
         await pauseForCaptcha(windowId, (sub && sub.error) || "No se encontró el botón Buscar.");
         return;
       }
-      await waitForTabComplete(tabId, 30000);
-      await sleep(1000);
+      const waitRes = await waitForResultsReady(tabId, 45000);
+      if (waitRes.state === "blocked") {
+        await pauseForCaptcha(windowId, waitRes.error);
+        return;
+      }
+      if (waitRes.state === "empty") {
+        await apiReportProgress(s.serverUrl, s.token, {
+          fecha,
+          estado: "sin_resultados",
+          totalEncontradas: 0,
+          totalDescargadas: 0,
+          ultimaPagina: 0,
+        });
+        await setAutopilot({
+          autopilotState: "idle",
+          autopilotFecha: "",
+          autopilotMessage: `${fecha}: sin resultados.`,
+        });
+        try {
+          await chrome.windows.remove(windowId);
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      // Si retomamos en una página > 1, saltamos directo con goToPage()
+      if (pageNum > 1) {
+        await setAutopilot({ autopilotMessage: `${fecha}: saltando a página ${pageNum}…` });
+        await advanceCendojPage(tabId, pageNum);
+      }
     }
 
     // Bucle de páginas de resultados dentro de la ventana dedicada.
@@ -413,7 +508,7 @@ async function runAutopilotCycle(isResume = false) {
         return;
       }
 
-      found += items.length;
+      found = Math.max(found, Number(scan.total) || items.length);
       const check = await apiCheckExisting(
         s.serverUrl,
         s.token,
@@ -470,18 +565,18 @@ async function runAutopilotCycle(isResume = false) {
         return;
       }
 
-      const nextRes = await execInTab(tabId, () => window.__leyesserverCendoj.goNextPage());
-      if (nextRes && nextRes.blocked) {
-        await pauseForCaptcha(windowId, nextRes.error);
+      const nextPage = pageNum + 1;
+      await setAutopilot({ autopilotMessage: `${fecha}: cargando página ${nextPage}…` });
+      const adv = await advanceCendojPage(tabId, nextPage);
+      if (adv.blocked) {
+        await pauseForCaptcha(windowId, adv.error);
         return;
       }
-      if (!nextRes || !nextRes.moved) {
+      if (!adv.moved) {
         break;
       }
-      pageNum++;
-      await setAutopilot({ autopilotPage: pageNum, autopilotMessage: `${fecha}: cargando página ${pageNum}…` });
-      await waitForTabComplete(tabId, 30000);
-      await sleep(1000);
+      pageNum = nextPage;
+      await setAutopilot({ autopilotPage: pageNum });
     }
 
     if (apStopRequested) {

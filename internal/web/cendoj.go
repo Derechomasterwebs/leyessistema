@@ -59,8 +59,9 @@ func (s *Server) handleCendojProgress(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCendojIngest(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseMultipartForm(64 << 20); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "error leyendo PDF multipart"})
+	r.Body = http.MaxBytesReader(w, r.Body, 32<<20)
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "PDF demasiado grande (máx. 32 MB) o multipart inválido"})
 		return
 	}
 	file, header, err := r.FormFile("pdf")
@@ -76,6 +77,14 @@ func (s *Server) handleCendojIngest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Verify PDF magic bytes (%PDF-) before even writing to disk.
+	var head [5]byte
+	hn, _ := io.ReadFull(file, head[:])
+	if hn < 5 || string(head[:]) != "%PDF-" {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "el archivo recibido no es un PDF válido (%PDF-)"})
+		return
+	}
+
 	_ = os.MkdirAll(s.cfg.UploadsDir, 0o750)
 	tmpPath := filepath.Join(s.cfg.UploadsDir, fmt.Sprintf("cendoj-%d-%s", time.Now().UnixNano(), safeName))
 	dst, err := os.Create(tmpPath)
@@ -83,9 +92,14 @@ func (s *Server) handleCendojIngest(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "no se pudo crear PDF temporal"})
 		return
 	}
+	defer os.Remove(tmpPath)
+	if _, err := dst.Write(head[:hn]); err != nil {
+		_ = dst.Close()
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "error escribiendo PDF temporal"})
+		return
+	}
 	if _, err := io.Copy(dst, file); err != nil {
 		_ = dst.Close()
-		_ = os.Remove(tmpPath)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "error escribiendo PDF temporal"})
 		return
 	}
@@ -208,7 +222,8 @@ func (s *Server) handleCendojCheck(w http.ResponseWriter, r *http.Request) {
 			_ = s.db.SQL().QueryRowContext(r.Context(), `SELECT 1 FROM sentencias WHERE UPPER(ecli) = ? LIMIT 1`, ecli).Scan(&exists)
 		}
 		if exists == 0 && roj != "" {
-			_ = s.db.SQL().QueryRowContext(r.Context(), `SELECT 1 FROM sentencias WHERE UPPER(roj) = ? LIMIT 1`, roj).Scan(&exists)
+			rojCompact := strings.ReplaceAll(roj, " ", "")
+			_ = s.db.SQL().QueryRowContext(r.Context(), `SELECT 1 FROM sentencias WHERE REPLACE(UPPER(roj), ' ', '') = ? LIMIT 1`, rojCompact).Scan(&exists)
 		}
 		if exists == 1 && it.Key != "" {
 			skip = append(skip, it.Key)
