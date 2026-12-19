@@ -2,10 +2,14 @@ package web
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
+	"math/big"
 	"net/http"
 	"net/url"
 	"os"
@@ -174,3 +178,138 @@ func (s *Server) handleAdminCendojAction(w http.ResponseWriter, r *http.Request)
 	}
 	http.Redirect(w, r, "/admin?msg="+url.QueryEscape(msg), http.StatusSeeOther)
 }
+
+func (s *Server) handleCendojCheck(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Items []struct {
+			Key  string `json:"key"`
+			ECLI string `json:"ecli"`
+			ROJ  string `json:"roj"`
+		} `json:"items"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "JSON inválido"})
+		return
+	}
+	skip := make([]string, 0)
+	for _, it := range req.Items {
+		ecli := strings.ToUpper(strings.TrimSpace(it.ECLI))
+		roj := strings.ToUpper(strings.TrimSpace(it.ROJ))
+		if ecli == "" && roj == "" {
+			continue
+		}
+		var exists int
+		if ecli != "" {
+			_ = s.db.SQL().QueryRowContext(r.Context(), `SELECT 1 FROM sentencias WHERE UPPER(ecli) = ? LIMIT 1`, ecli).Scan(&exists)
+		}
+		if exists == 0 && roj != "" {
+			_ = s.db.SQL().QueryRowContext(r.Context(), `SELECT 1 FROM sentencias WHERE UPPER(roj) = ? LIMIT 1`, roj).Scan(&exists)
+		}
+		if exists == 1 && it.Key != "" {
+			skip = append(skip, it.Key)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"skip":          skip,
+		"existingCount": len(skip),
+	})
+}
+
+const pairAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+func generatePairCode() (string, error) {
+	var b strings.Builder
+	for i := 0; i < 8; i++ {
+		if i == 4 {
+			b.WriteByte('-')
+		}
+		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(pairAlphabet))))
+		if err != nil {
+			return "", err
+		}
+		b.WriteByte(pairAlphabet[n.Int64()])
+	}
+	return b.String(), nil
+}
+
+func normalizePairCode(raw string) string {
+	s := strings.ToUpper(strings.TrimSpace(raw))
+	return strings.ReplaceAll(strings.ReplaceAll(s, "-", ""), " ", "")
+}
+
+func (s *Server) handleAdminCendojPair(w http.ResponseWriter, r *http.Request) {
+	code, err := generatePairCode()
+	if err != nil {
+		http.Redirect(w, r, "/admin?msg="+url.QueryEscape("Error generando código de vinculación."), http.StatusSeeOther)
+		return
+	}
+	sum := sha256.Sum256([]byte(normalizePairCode(code)))
+	s.pairMu.Lock()
+	s.pairHash = sum[:]
+	s.pairExpiry = time.Now().UTC().Add(5 * time.Minute)
+	s.pairMu.Unlock()
+
+	msg := fmt.Sprintf("Código de vinculación Edge (válido 5 min, 1 solo uso): %s — introdúcelo en la extensión junto a esta URL.", code)
+	http.Redirect(w, r, "/admin?msg="+url.QueryEscape(msg), http.StatusSeeOther)
+}
+
+func (s *Server) handleCendojPairExchange(w http.ResponseWriter, r *http.Request) {
+	if !s.allowLoginAttempt(clientIP(r)) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "Demasiados intentos. Espera unos minutos."})
+		return
+	}
+	var req struct {
+		Code string `json:"code"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "JSON inválido"})
+		return
+	}
+	norm := normalizePairCode(req.Code)
+	if len(norm) != 8 {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "Código de vinculación inválido"})
+		return
+	}
+	got := sha256.Sum256([]byte(norm))
+
+	s.pairMu.Lock()
+	valid := len(s.pairHash) == len(got) && time.Now().UTC().Before(s.pairExpiry) && subtle.ConstantTimeCompare(s.pairHash, got[:]) == 1
+	if valid {
+		// Single-use: burn immediately on success
+		s.pairHash = nil
+		s.pairExpiry = time.Time{}
+	}
+	s.pairMu.Unlock()
+
+	if !valid {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "Código inválido, caducado o ya usado. Genera uno nuevo en /admin."})
+		return
+	}
+
+	rawToken, info, err := s.auth.Create(r.Context(), 12*time.Hour, "edge-extension")
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "No se pudo crear el token de sesión"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"token":     rawToken,
+		"tokenId":   info.ID,
+		"expiresAt": info.ExpiresAt.UTC().Format(time.RFC3339),
+		"serverUrl": s.cfg.SiteURL,
+	})
+}
+
+func (s *Server) handleCendojPairRevoke(w http.ResponseWriter, r *http.Request) {
+	info, ok := s.isAdminAuthenticated(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "token inválido"})
+		return
+	}
+	if err := s.auth.Revoke(r.Context(), info.ID); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+

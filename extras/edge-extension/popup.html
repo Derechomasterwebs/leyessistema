@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <title>leyesserver CENDOJ</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <h1>leyesserver</h1>
+    <span id="status-badge" class="badge off">Sin vincular</span>
+  </header>
+
+  <section id="pair-section">
+    <label>
+      <span>URL de tu servidor</span>
+      <input id="server-url" type="url" placeholder="https://leyes.apdespanol.es.eu.org">
+    </label>
+    <label>
+      <span>Código de vinculación (de <code>/admin</code>)</span>
+      <input id="pair-code" type="text" placeholder="ABCD-2345" autocomplete="off">
+    </label>
+    <button id="btn-pair" class="primary">Vincular sesión</button>
+  </section>
+
+  <section id="work-section" class="hidden">
+    <div class="meta">
+      <div><strong>Servidor:</strong> <span id="linked-url"></span></div>
+      <div><strong>Sesión hasta:</strong> <span id="linked-exp"></span></div>
+      <div><strong>Fecha sugerida:</strong> <span id="next-date">—</span></div>
+    </div>
+
+    <div class="actions">
+      <button id="btn-next">Pedir siguiente día</button>
+      <button id="btn-fill">Rellenar fecha en CENDOJ</button>
+      <button id="btn-scan-upload" class="primary">Enviar PDFs de esta página</button>
+      <button id="btn-stop" class="danger hidden">Detener</button>
+    </div>
+
+    <div id="progress" class="progress hidden">
+      <div id="progress-text">Preparando…</div>
+    </div>
+
+    <button id="btn-unpair" class="ghost">Desvincular y revocar sesión</button>
+  </section>
+
+  <p id="log" class="log"></p>
+
+  <script src="popup.js"></script>
+</body>
+</html>

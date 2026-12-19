@@ -59,6 +59,10 @@ type Server struct {
 
 	loginMu       sync.Mutex
 	loginAttempts map[string][]time.Time
+
+	pairMu     sync.Mutex
+	pairHash   []byte
+	pairExpiry time.Time
 }
 
 // NewServer constructs a configured HTTP server backed by embedded templates/assets.
@@ -142,8 +146,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/push/subscribe", s.handlePushSubscribe)
 	mux.HandleFunc("POST /api/v1/push/unsubscribe", s.handlePushUnsubscribe)
 	mux.HandleFunc("GET /api/v1/internal/cendoj/next", s.requireAdminJSON(s.handleCendojNext))
+	mux.HandleFunc("POST /api/v1/internal/cendoj/check", s.requireAdminJSON(s.handleCendojCheck))
 	mux.HandleFunc("POST /api/v1/internal/cendoj/progress", s.requireAdminJSON(s.handleCendojProgress))
 	mux.HandleFunc("POST /api/v1/internal/cendoj/ingest", s.requireAdminJSON(s.handleCendojIngest))
+	mux.HandleFunc("POST /api/v1/internal/cendoj/pair/exchange", s.handleCendojPairExchange)
+	mux.HandleFunc("POST /api/v1/internal/cendoj/pair/revoke", s.requireAdminJSON(s.handleCendojPairRevoke))
 	mux.HandleFunc("GET /leyes/", s.handleLegacyMarkdown)
 
 	// Admin (ephemeral CLI token auth)
@@ -156,6 +163,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/sentencias/upload", s.requireAdmin(s.handleAdminUploadSentencias))
 	mux.HandleFunc("POST /admin/cendoj/config", s.requireAdmin(s.handleAdminCendojSaveConfig))
 	mux.HandleFunc("POST /admin/cendoj/action", s.requireAdmin(s.handleAdminCendojAction))
+	mux.HandleFunc("POST /admin/cendoj/pair", s.requireAdmin(s.handleAdminCendojPair))
 	mux.HandleFunc("POST /admin/config", s.requireAdmin(s.handleAdminSaveConfig))
 
 	// SSR pages
