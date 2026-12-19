@@ -974,7 +974,9 @@ function isCaptchaLikeError(msg) {
     m.includes("verificación") ||
     m.includes("verificacion") ||
     m.includes("acceso denegado") ||
-    m.includes("demasiadas peticiones")
+    m.includes("demasiadas peticiones") ||
+    m.includes("no es pdf") ||
+    m.includes("no se encontró accesstopdf")
   );
 }
 
@@ -1139,6 +1141,8 @@ async function runManualPageUpload(tabId, windowId) {
       activeUploads.push(p);
     };
 
+    let consecutiveErrors = 0;
+
     for (let i = 0; i < pending.length; i++) {
       if (manualStopRequested) break;
 
@@ -1150,9 +1154,9 @@ async function runManualPageUpload(tabId, windowId) {
 
       const it = pending[i];
       const labelShort = it.ecli || it.roj || it.filename;
-      await markSafe(it.key, "downloading", "⬇ Bajando PDF (sin espera)…");
+      await markSafe(it.key, "downloading", "⬇ Bajando PDF…");
       await hudSafe({
-        title: "leyesserver · Modo manual (sin esperas)",
+        title: "leyesserver · Modo manual (rápido)",
         detail: `Descargando: ${labelShort}`,
         done: i,
         total: pending.length,
@@ -1163,16 +1167,21 @@ async function runManualPageUpload(tabId, windowId) {
 
       try {
         const blob = await fetchPdfBlobViaDedicatedTab(windowId, tabId, it.url);
+        consecutiveErrors = 0;
         launchUpload(it, blob, i);
+        // Esperamos a que termine antes de pedir la siguiente para no disparar ráfagas.
+        await Promise.allSettled(activeUploads.splice(0, activeUploads.length));
       } catch (err) {
         const errMsg = err?.message || String(err);
-        if (isCaptchaLikeError(errMsg)) {
-          await markSafe(it.key, "downloading", "⏸ Pausado por CAPTCHA/403");
+        consecutiveErrors++;
+        if (isCaptchaLikeError(errMsg) || consecutiveErrors >= 2) {
+          consecutiveErrors = 0;
+          await markSafe(it.key, "downloading", "⏸ Pausado (revisar pestaña)");
           await pauseManualForCaptcha(
             tabId,
             windowId,
             hudSafe,
-            `Posible CAPTCHA o bloqueo en ${labelShort} (${errMsg.slice(0, 80)}).`
+            `Pausado en ${labelShort} (${errMsg.slice(0, 80)}). Revisa si hay verificación y pulsa «Seguir».`
           );
           if (manualStopRequested) break;
           i--; // Reintentar esta misma sentencia al pulsar «Seguir»
@@ -1183,8 +1192,10 @@ async function runManualPageUpload(tabId, windowId) {
         lastConfirmText = `✗ Error en ${labelShort}: ${errMsg.slice(0, 80)}`;
       }
 
-      if (activeUploads.length >= 2) {
-        await Promise.allSettled(activeUploads.splice(0, 1));
+      // Pausa corta y algo aleatoria (1.5–3.0 s): más rápido que el autopiloto (4–8 s),
+      // pero mucho más respetuoso con CENDOJ para evitar ráfagas y cortes.
+      if (i < pending.length - 1 && !manualStopRequested) {
+        await sleepRandom(1.5, 3.0);
       }
     }
 
