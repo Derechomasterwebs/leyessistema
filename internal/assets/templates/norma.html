@@ -1,0 +1,187 @@
+{{define "sidebar"}}
+<div class="sidebar-section-title">Modo de lectura</div>
+<a href="/l/{{.Norma.IDBOE}}/{{.BloqueActivo.Slug}}{{if .CaseDate}}?fecha={{.CaseDate}}{{end}}" class="toc-link {{if not .EsCompleta}}active{{end}}">📑 Por Títulos / Bloques</a>
+<a href="/l/{{.Norma.IDBOE}}/completa{{if .CaseDate}}?fecha={{.CaseDate}}{{end}}" class="toc-link {{if .EsCompleta}}active{{end}}">📜 Ley completa deslizable ({{.Norma.TotalArticulos}})</a>
+
+<div class="sidebar-section-title">Buscar en esta ley</div>
+<div style="margin:6px 0 12px;">
+  <input type="search" id="sidebar-law-search-input" data-id-boe="{{.Norma.IDBOE}}" class="filter-input" style="width:100%;box-sizing:border-box;" placeholder="Nº art. (ej. 1902) o término..." autocomplete="off">
+  <div id="sidebar-law-search-results" style="margin-top:6px;max-height:280px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;"></div>
+</div>
+
+<div class="sidebar-section-title">Estructura ({{len .Bloques}})</div>
+{{$lastLibro := ""}}
+{{range .Bloques}}
+  {{if and .Libro (ne .Libro $lastLibro)}}
+    {{$lastLibro = .Libro}}
+    <div style="font-size:0.72rem;font-weight:700;text-transform:uppercase;letter-spacing:0.03em;color:var(--primary);margin:12px 0 4px;padding:4px 6px;border-left:2px solid var(--primary);opacity:0.9;">{{.Libro}}</div>
+  {{end}}
+  <a href="/l/{{$.Norma.IDBOE}}/{{.Slug}}{{if $.CaseDate}}?fecha={{$.CaseDate}}{{end}}" class="toc-link {{if and (not $.EsCompleta) (eq .Slug $.BloqueActivo.Slug)}}active{{end}}" style="display:block;">
+    <div>{{.Nombre}}</div>
+    <div style="opacity:0.65;font-size:0.73rem;margin-top:2px;">{{.RangoTexto}}</div>
+  </a>
+{{end}}
+{{end}}
+
+{{define "content"}}
+<div id="norma-meta-marker" data-id-boe="{{.Norma.IDBOE}}" data-titulo="{{.Norma.Titulo}}" data-ambito="{{.Norma.Ambito}}" data-rango="{{.Norma.Rango}}" data-bloque="{{if not .EsCompleta}}{{.BloqueActivo.Nombre}}{{end}}" hidden></div>
+
+<header class="norma-header">
+  <div class="norma-meta-tags">
+    <span class="tag">{{.Norma.IDBOE}}</span>
+    {{if .Norma.Ambito}}<span class="tag">{{.Norma.Ambito}}</span>{{end}}
+    {{if .Norma.Rango}}<span class="tag">{{.Norma.Rango}}</span>{{end}}
+    <span class="tag {{.EstadoClase}}">{{.EstadoTexto}}</span>
+    {{if .FechaPubHuman}}<span class="tag">Publicada: {{.FechaPubHuman}}</span>{{end}}
+    {{if .FechaActHuman}}<span class="tag">Últ. actualización BOE: {{.FechaActHuman}}</span>{{end}}
+  </div>
+  <h1 class="norma-title">{{.Norma.Titulo}}</h1>
+
+  {{if .NoExistiaNormaEnFecha}}
+  <div style="padding:12px;border-radius:8px;background:var(--danger-soft);color:var(--danger);font-weight:600;margin-bottom:12px;">
+    ⚠️ Esta norma se publicó el {{.FechaPubHuman}}, por lo que NO existía ni era aplicable en la fecha seleccionada del caso ({{.CaseDateHuman}}).
+  </div>
+  {{end}}
+  {{if .YaDerogadaEnFecha}}
+  <div style="padding:12px;border-radius:8px;background:var(--danger-soft);color:var(--danger);font-weight:600;margin-bottom:12px;">
+    ⚠️ Esta norma fue derogada el {{.FechaBajaHuman}}, por lo que ya NO estaba vigente en la fecha seleccionada del caso ({{.CaseDateHuman}}).
+  </div>
+  {{end}}
+
+  <div class="norma-toolbar">
+    <input type="search" id="in-law-filter" class="filter-input" placeholder="Filtrar en esta vista (ej. prescripción, 1902)...">
+    <label style="font-size:0.83rem;display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+      <input type="checkbox" id="chk-hide-derogados"> Ocultar derogados
+    </label>
+    <button type="button" id="btn-toggle-fav" class="nav-pill" data-id-boe="{{.Norma.IDBOE}}" data-titulo="{{.Norma.Titulo}}" data-fecha-act="{{.Norma.FechaActualizacionBOE}}">☆ Guardar offline</button>
+    {{if not .EsCompleta}}
+      <a href="/l/{{.Norma.IDBOE}}/completa{{if .CaseDate}}?fecha={{.CaseDate}}{{end}}" class="nav-pill">Ver toda la ley deslizable</a>
+    {{else}}
+      <a href="/l/{{.Norma.IDBOE}}/title1{{if .CaseDate}}?fecha={{.CaseDate}}{{end}}" class="nav-pill">Volver a vista por Títulos</a>
+    {{end}}
+    <a href="/l/{{.Norma.IDBOE}}/pdf{{if .CaseDate}}?fecha={{.CaseDate}}{{end}}" class="nav-pill" title="Descargar toda la ley en PDF (generado en servidor)">📄 Descargar PDF</a>
+    <a href="https://www.boe.es/buscar/act.php?id={{.Norma.IDBOE}}" target="_blank" rel="noopener noreferrer" class="nav-pill">BOE.es ↗</a>
+  </div>
+</header>
+
+{{if .JurisGenerales}}
+<details class="jurisprudencia-details jurisprudencia-general" style="margin-bottom:16px;">
+  <summary>⚖️ Jurisprudencia TS sobre esta norma ({{len .JurisGenerales}})</summary>
+  <div class="jurisprudencia-list">
+    {{range .JurisGenerales}}
+    <div class="jurisprudencia-card">
+      <div class="jurisprudencia-meta">
+        <span class="jurisprudencia-badge">Crónica {{.Anio}}</span>
+        <span class="jurisprudencia-badge">{{.Sala}}</span>
+        {{if .Resolucion}}<span class="jurisprudencia-res">{{.Resolucion}}</span>{{end}}
+        <button type="button" class="art-btn btn-copy-ecli" data-ecli="{{.ECLI}}">{{.ECLI}}</button>
+      </div>
+      <div class="jurisprudencia-title">{{.Titulo}}</div>
+      {{if .IdeaClave}}<div class="jurisprudencia-idea">{{.IdeaClave}}</div>{{end}}
+      {{if .EsAntigua}}<div class="jurisprudencia-aviso">Doctrina de {{.Anio}} · comprobar posibles reformas posteriores.</div>{{end}}
+      <a href="/jurisprudencia/{{.ID}}" class="art-btn" style="display:inline-block;margin-top:6px;">Ver reseña completa →</a>
+    </div>
+    {{end}}
+  </div>
+</details>
+{{end}}
+
+<div id="articles-container">
+  {{range .Articulos}}
+    {{if .JerarquiaNueva}}<div class="jerarquia-banner">{{.JerarquiaNueva}}</div>{{end}}
+    <article class="articulo-card {{if .EsDerogado}}derogado{{end}}" id="{{.Slug}}" data-titulo="{{.Titulo}}">
+      <div class="articulo-head">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+          <h2 class="articulo-titulo" style="margin:0;">{{.Titulo}}</h2>
+          <span class="tag {{.BadgeClase}}">{{.BadgeTexto}}</span>
+          {{if .ReformaPendHuman}}<span class="tag vacatio">Modificado · En vigor desde {{.ReformaPendHuman}}</span>{{end}}
+        </div>
+        <div class="articulo-actions">
+          {{if gt .ConcordanciasCount 0}}
+            <button type="button" class="art-btn has-data btn-concordancias" data-id-boe="{{$.Norma.IDBOE}}" data-art="{{.Slug}}">Concordancias ({{.ConcordanciasCount}})</button>
+          {{end}}
+          {{if not .EsDerogado}}
+            <button type="button" class="art-btn btn-copy-cita" data-id-boe="{{$.Norma.IDBOE}}" data-norma-titulo="{{$.Norma.Titulo}}">Citar</button>
+          {{end}}
+          <button type="button" class="art-btn btn-copy-link" data-id-boe="{{$.Norma.IDBOE}}" data-bloque="{{.BloqueSlug}}" data-art="{{.Slug}}">Enlace</button>
+        </div>
+      </div>
+
+      {{if not .EsDerogado}}
+        <div class="articulo-body">{{.BodyHTML}}</div>
+      {{end}}
+
+      {{if .Historial}}
+      <details class="historial-details">
+        <summary>📜 Ver redacciones anteriores ({{len .Historial}})</summary>
+        <div class="historial-content">
+          {{range .Historial}}
+          <h4>{{.Header}}</h4>
+          {{.BodyHTML}}
+          <hr>
+          {{end}}
+        </div>
+      </details>
+      {{end}}
+
+      {{if .Jurisprudencia}}
+      <details class="jurisprudencia-details">
+        <summary>⚖️ Crónicas TS ({{len .Jurisprudencia}})</summary>
+        <div class="jurisprudencia-list">
+          {{range .Jurisprudencia}}
+          <div class="jurisprudencia-card">
+            <div class="jurisprudencia-meta">
+              <span class="jurisprudencia-badge">Crónica {{.Anio}}</span>
+              <span class="jurisprudencia-badge">{{.Sala}}</span>
+              {{if .Resolucion}}<span class="jurisprudencia-res">{{.Resolucion}}</span>{{end}}
+              <button type="button" class="art-btn btn-copy-ecli" data-ecli="{{.ECLI}}">{{.ECLI}}</button>
+            </div>
+            <div class="jurisprudencia-title">{{.Titulo}}</div>
+            {{if .EsAntigua}}<div class="jurisprudencia-aviso">Doctrina de {{.Anio}} · comprobar posibles reformas posteriores.</div>{{end}}
+            <details class="jurisprudencia-full" data-juris-id="{{.ID}}">
+              <summary>Ver reseña completa</summary>
+              <div class="jurisprudencia-full-body">Cargando reseña...</div>
+            </details>
+          </div>
+          {{end}}
+        </div>
+      </details>
+      {{end}}
+
+      {{if .Sentencias}}
+      <details class="jurisprudencia-details">
+        <summary>🏛 Sentencias relacionadas ({{len .Sentencias}})</summary>
+        <div class="jurisprudencia-list">
+          {{range .Sentencias}}
+          <div class="jurisprudencia-card">
+            <div class="jurisprudencia-meta">
+              {{if .Organo}}<span class="jurisprudencia-badge">{{.Organo}}</span>{{end}}
+              {{if .Fecha}}<span class="jurisprudencia-badge">{{.Fecha}}</span>{{end}}
+              {{if .ROJ}}<span class="jurisprudencia-res">{{.ROJ}}</span>{{end}}
+              {{if .ECLI}}<button type="button" class="art-btn btn-copy-ecli" data-ecli="{{.ECLI}}">{{.ECLI}}</button>{{end}}
+            </div>
+            <a href="/sentencias/{{.ID}}" style="color:var(--primary);font-weight:600;text-decoration:none;">{{.Titulo}} →</a>
+          </div>
+          {{end}}
+        </div>
+      </details>
+      {{end}}
+    </article>
+  {{end}}
+</div>
+
+{{if .NextBatchURL}}
+<div id="scroll-sentinel" data-next-url="{{.NextBatchURL}}" style="padding:18px;text-align:center;color:var(--text-muted);">Cargando más artículos…</div>
+{{end}}
+
+{{if or .BloqueAnterior .BloqueSiguiente}}
+<nav aria-label="Navegación entre títulos" style="display:flex;justify-content:space-between;gap:12px;margin:24px 0 12px;flex-wrap:wrap;">
+  {{if .BloqueAnterior}}
+    <a href="/l/{{.Norma.IDBOE}}/{{.BloqueAnterior.Slug}}{{if .CaseDate}}?fecha={{.CaseDate}}{{end}}" class="nav-pill">← {{.BloqueAnterior.Nombre}}</a>
+  {{else}}<span></span>{{end}}
+  {{if .BloqueSiguiente}}
+    <a href="/l/{{.Norma.IDBOE}}/{{.BloqueSiguiente.Slug}}{{if .CaseDate}}?fecha={{.CaseDate}}{{end}}" class="nav-pill active">{{.BloqueSiguiente.Nombre}} →</a>
+  {{else}}<span></span>{{end}}
+</nav>
+{{end}}
+{{end}}

@@ -1,0 +1,358 @@
+package web
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/Derechomasterwebs/leyessistema/internal/auth"
+)
+
+func (s *Server) isAdminAuthenticated(r *http.Request) (auth.TokenInfo, bool) {
+	c, err := r.Cookie(auth.CookieName)
+	if err != nil || strings.TrimSpace(c.Value) == "" {
+		// Also accept Authorization: Bearer <token> for CLI automation
+		hdr := r.Header.Get("Authorization")
+		if strings.HasPrefix(strings.ToLower(hdr), "bearer ") {
+			info, err := s.auth.Validate(r.Context(), strings.TrimSpace(hdr[7:]))
+			return info, err == nil
+		}
+		return auth.TokenInfo{}, false
+	}
+	info, err := s.auth.Validate(r.Context(), c.Value)
+	return info, err == nil
+}
+
+func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := s.isAdminAuthenticated(r); !ok {
+			http.Redirect(w, r, "/admin/login", http.StatusSeeOther)
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (s *Server) handleAdminLoginPage(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.isAdminAuthenticated(r); ok {
+		http.Redirect(w, r, "/admin", http.StatusSeeOther)
+		return
+	}
+	bv := s.newBaseView(r, "Acceso Admin — leyesserver", "Inicio de sesión temporal de administración.", "/admin/login", true)
+	s.render(w, "admin_login.html", struct {
+		baseView
+		Error string
+	}{baseView: bv, Error: r.URL.Query().Get("err")}, http.StatusOK)
+}
+
+func (s *Server) handleAdminLoginSubmit(w http.ResponseWriter, r *http.Request) {
+	ip := clientIP(r)
+	if !s.allowLoginAttempt(ip) {
+		http.Redirect(w, r, "/admin/login?err="+url.QueryEscape("Demasiados intentos. Espera unos minutos."), http.StatusSeeOther)
+		return
+	}
+	token := strings.TrimSpace(r.FormValue("token"))
+	info, err := s.auth.Validate(r.Context(), token)
+	if err != nil {
+		http.Redirect(w, r, "/admin/login?err="+url.QueryEscape("Token inválido, caducado o revocado."), http.StatusSeeOther)
+		return
+	}
+	secure := s.cfg.CookieSecureAuto && (r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"))
+	http.SetCookie(w, &http.Cookie{
+		Name:     auth.CookieName,
+		Value:    token,
+		Path:     "/admin",
+		Expires:  info.ExpiresAt,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   secure,
+	})
+	http.Redirect(w, r, "/admin", http.StatusSeeOther)
+}
+
+func (s *Server) handleAdminLogout(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     auth.CookieName,
+		Value:    "",
+		Path:     "/admin",
+		MaxAge:   -1,
+		HttpOnly: true,
+	})
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleAdminDashboard(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	info, _ := s.isAdminAuthenticated(r)
+
+	var stats struct {
+		TotalNormas       int
+		TotalArticulos    int
+		PendientesCola    int
+		TotalDescartadas  int
+		TotalJuris        int
+		TotalSentencias   int
+		NotasIAPendientes int
+		TokensActivos     int
+	}
+	_ = s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM normas`).Scan(&stats.TotalNormas)
+	_ = s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM articulos`).Scan(&stats.TotalArticulos)
+	_ = s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM sync_queue`).Scan(&stats.PendientesCola)
+	_ = s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM normas_descartadas`).Scan(&stats.TotalDescartadas)
+	_ = s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM jurisprudencia_notas`).Scan(&stats.TotalJuris)
+	_ = s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM sentencias`).Scan(&stats.TotalSentencias)
+	_ = s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM jurisprudencia_notas WHERE ia_pendiente=1`).Scan(&stats.NotasIAPendientes)
+	if active, err := s.auth.List(ctx, false); err == nil {
+		stats.TokensActivos = len(active)
+	}
+
+	type runRow struct {
+		ID        int64
+		Tipo      string
+		StartedAt string
+		Estado    string
+		Resumen   string
+		ErrorMsg  string
+	}
+	var runs []runRow
+	rows, err := s.db.SQL().QueryContext(ctx,
+		`SELECT id, tipo, started_at, estado, resumen, error_msg FROM sync_runs ORDER BY id DESC LIMIT 25`)
+	if err == nil {
+		for rows.Next() {
+			var rr runRow
+			if rows.Scan(&rr.ID, &rr.Tipo, &rr.StartedAt, &rr.Estado, &rr.Resumen, &rr.ErrorMsg) == nil {
+				rr.StartedAt = formatTimestampShort(rr.StartedAt)
+				runs = append(runs, rr)
+			}
+		}
+		_ = rows.Close()
+	}
+
+	bv := s.newBaseView(r, "Panel Admin — leyesserver", "Administración del servidor legislativo.", "/admin", true)
+	s.render(w, "admin.html", struct {
+		baseView
+		SessionExpires string
+		PDFReady       bool
+		GroqReady      bool
+		Flash          string
+		Stats          any
+		Runs           []runRow
+	}{
+		baseView:       bv,
+		SessionExpires: info.ExpiresAt.Local().Format("02/01/2006 15:04"),
+		PDFReady:       s.pdf.Available(),
+		GroqReady:      s.cfg.GroqAPIKey != "",
+		Flash:          r.URL.Query().Get("msg"),
+		Stats:          stats,
+		Runs:           runs,
+	}, http.StatusOK)
+}
+
+func (s *Server) handleAdminTriggerJob(w http.ResponseWriter, r *http.Request) {
+	job := r.PathValue("job")
+	msg := ""
+	switch job {
+	case "sync":
+		go func() {
+			_, err := s.sync.RunSync(context.Background(), s.cfg.SyncBatchLimit, false)
+			if err != nil {
+				log.Printf("[admin] sync error: %v", err)
+			}
+		}()
+		msg = "Sincronización BOE por lote iniciada en segundo plano."
+	case "sync-full":
+		go func() {
+			_, err := s.sync.RunSync(context.Background(), 0, true)
+			if err != nil {
+				log.Printf("[admin] full sync error: %v", err)
+			}
+		}()
+		msg = "Sincronización BOE completa iniciada en segundo plano."
+	case "audit":
+		go func() {
+			_, _, err := s.sync.RunAudit(context.Background(), s.cfg.AuditBatchLimit)
+			if err != nil {
+				log.Printf("[admin] audit error: %v", err)
+			}
+		}()
+		msg = "Auditoría de metadatos iniciada en segundo plano."
+	case "remisiones":
+		go func() {
+			_, err := s.remisiones.Run(context.Background(), s.cfg.RemisionesLimit)
+			if err != nil {
+				log.Printf("[admin] remisiones error: %v", err)
+			}
+		}()
+		msg = "Actualización de remisiones iniciada en segundo plano."
+	case "gc":
+		go func() {
+			_, err := s.sync.RunGC(context.Background())
+			if err != nil {
+				log.Printf("[admin] gc error: %v", err)
+			}
+		}()
+		msg = "Garbage Collector iniciado en segundo plano."
+	case "alias-ia":
+		go func() {
+			_, err := s.aliasIA.Run(context.Background(), s.cfg.GroqDailyLimit, true)
+			if err != nil {
+				log.Printf("[admin] alias-ia error: %v", err)
+			}
+		}()
+		msg = "Enriquecimiento de alias IA (Groq) iniciado en segundo plano."
+	case "cronicas-ia":
+		go func() {
+			p, v, err := s.cronicas.CompletePendingIA(context.Background(), 40)
+			if err != nil {
+				log.Printf("[admin] cronicas-ia error: %v", err)
+			} else {
+				log.Printf("[admin] cronicas-ia OK: completadas=%d vinculos=%d", p, v)
+			}
+		}()
+		msg = "Reintento IA sobre notas huérfanas de Crónicas TS iniciado en segundo plano."
+	case "reset-alias-ia":
+		_ = s.db.WithWriteLock(func() error {
+			_, err := s.db.SQL().ExecContext(r.Context(), `DELETE FROM alias_ia_estado`)
+			return err
+		})
+		msg = "Estado de alias IA reseteado (próxima pasada revisará todas las normas relevantes)."
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	http.Redirect(w, r, "/admin?msg="+url.QueryEscape(msg), http.StatusSeeOther)
+}
+
+func (s *Server) handleAdminUploadCronica(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseMultipartForm(128 << 20); err != nil {
+		http.Redirect(w, r, "/admin?msg="+url.QueryEscape("Error leyendo el archivo PDF."), http.StatusSeeOther)
+		return
+	}
+	file, header, err := r.FormFile("pdf")
+	if err != nil {
+		http.Redirect(w, r, "/admin?msg="+url.QueryEscape("Debes adjuntar un archivo PDF."), http.StatusSeeOther)
+		return
+	}
+	defer file.Close()
+
+	safeName := filepath.Base(header.Filename)
+	if !strings.HasSuffix(strings.ToLower(safeName), ".pdf") {
+		http.Redirect(w, r, "/admin?msg="+url.QueryEscape("Solo se admiten archivos .pdf."), http.StatusSeeOther)
+		return
+	}
+	_ = os.MkdirAll(s.cfg.UploadsDir, 0o750)
+	tmpPath := filepath.Join(s.cfg.UploadsDir, fmt.Sprintf("%d-%s", time.Now().UnixNano(), safeName))
+	out, err := os.Create(tmpPath)
+	if err != nil {
+		http.Redirect(w, r, "/admin?msg="+url.QueryEscape("No se pudo guardar el PDF temporal."), http.StatusSeeOther)
+		return
+	}
+	if _, err := io.Copy(out, file); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmpPath)
+		http.Redirect(w, r, "/admin?msg="+url.QueryEscape("Error escribiendo el PDF."), http.StatusSeeOther)
+		return
+	}
+	_ = out.Close()
+	defer os.Remove(tmpPath)
+
+	usarIA := r.FormValue("usar_ia") == "1"
+	res, err := s.cronicas.ProcessPDF(r.Context(), tmpPath, usarIA, 40)
+	if err != nil {
+		http.Redirect(w, r, "/admin?msg="+url.QueryEscape("Error procesando Crónica TS: "+err.Error()), http.StatusSeeOther)
+		return
+	}
+	msg := fmt.Sprintf("Crónica %s (%s) procesada: %d notas, %d vínculos, %d llamadas IA. PDF original eliminado.",
+		res.Anio, res.Sala, res.NotasNuevas, res.Vinculos, res.LlamadasIA)
+	http.Redirect(w, r, "/admin?msg="+url.QueryEscape(msg), http.StatusSeeOther)
+}
+
+func (s *Server) handleAdminUploadSentencias(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseMultipartForm(256 << 20); err != nil {
+		http.Redirect(w, r, "/admin?msg="+url.QueryEscape("Error leyendo la carpeta o los PDFs."), http.StatusSeeOther)
+		return
+	}
+	files := r.MultipartForm.File["pdfs"]
+	if len(files) == 0 {
+		http.Redirect(w, r, "/admin?msg="+url.QueryEscape("No se seleccionaron archivos PDF."), http.StatusSeeOther)
+		return
+	}
+	_ = os.MkdirAll(s.cfg.UploadsDir, 0o750)
+	okCount, errCount, totalLinks := 0, 0, 0
+
+	for _, fh := range files {
+		safeName := filepath.Base(fh.Filename)
+		if !strings.HasSuffix(strings.ToLower(safeName), ".pdf") {
+			continue
+		}
+		src, err := fh.Open()
+		if err != nil {
+			errCount++
+			continue
+		}
+		tmpPath := filepath.Join(s.cfg.UploadsDir, fmt.Sprintf("sent-%d-%s", time.Now().UnixNano(), safeName))
+		dst, err := os.Create(tmpPath)
+		if err != nil {
+			_ = src.Close()
+			errCount++
+			continue
+		}
+		_, copyErr := io.Copy(dst, src)
+		_ = src.Close()
+		_ = dst.Close()
+		if copyErr != nil {
+			_ = os.Remove(tmpPath)
+			errCount++
+			continue
+		}
+		res, procErr := s.cronicas.ProcessSentenciaPDF(r.Context(), tmpPath, true)
+		if procErr != nil {
+			log.Printf("[admin] sentencia error %s: %v", safeName, procErr)
+			errCount++
+			continue
+		}
+		okCount++
+		totalLinks += res.Vinculos
+	}
+	msg := fmt.Sprintf("Sentencias procesadas: %d OK (%d vínculos a leyes/artículos), %d errores. Todos los PDFs originales han sido eliminados.",
+		okCount, totalLinks, errCount)
+	http.Redirect(w, r, "/admin?msg="+url.QueryEscape(msg), http.StatusSeeOther)
+}
+
+func (s *Server) allowLoginAttempt(ip string) bool {
+	s.loginMu.Lock()
+	defer s.loginMu.Unlock()
+	cutoff := time.Now().Add(-10 * time.Minute)
+	var kept []time.Time
+	for _, t := range s.loginAttempts[ip] {
+		if t.After(cutoff) {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) >= 12 {
+		s.loginAttempts[ip] = kept
+		return false
+	}
+	kept = append(kept, time.Now())
+	s.loginAttempts[ip] = kept
+	return true
+}
+
+func clientIP(r *http.Request) string {
+	if xf := r.Header.Get("X-Forwarded-For"); xf != "" {
+		return strings.TrimSpace(strings.Split(xf, ",")[0])
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}

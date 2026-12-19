@@ -1,0 +1,28 @@
+[Unit]
+Description=leyesserver — Legislación Española Consolidada (BOE)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=leyesserver
+Group=leyesserver
+EnvironmentFile=-/etc/leyesserver/leyesserver.env
+ExecStart=/usr/bin/leyesserver serve --env /etc/leyesserver/leyesserver.env
+Restart=on-failure
+RestartSec=5s
+WorkingDirectory=/var/lib/leyesserver
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/leyesserver
+CapabilityBoundingSet=
+AmbientCapabilities=
+LockPersonality=true
+RestrictRealtime=true
+
+[Install]
+WantedBy=multi-user.target

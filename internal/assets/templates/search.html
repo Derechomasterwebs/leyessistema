@@ -1,0 +1,98 @@
+{{define "sidebar"}}
+<div class="sidebar-section-title">Filtrar búsqueda</div>
+<a href="/buscar?q={{urlquery .SearchQuery}}&ambito=all{{if .CaseDate}}&fecha={{.CaseDate}}{{end}}" class="toc-link {{if or (eq .AmbitoFilter "") (eq .AmbitoFilter "all")}}active{{end}}">Todos los ámbitos</a>
+<a href="/buscar?q={{urlquery .SearchQuery}}&ambito=estatal{{if .CaseDate}}&fecha={{.CaseDate}}{{end}}" class="toc-link {{if eq .AmbitoFilter "estatal"}}active{{end}}">Estatal</a>
+<a href="/buscar?q={{urlquery .SearchQuery}}&ambito=autonomico{{if .CaseDate}}&fecha={{.CaseDate}}{{end}}" class="toc-link {{if eq .AmbitoFilter "autonomico"}}active{{end}}">Autonómico</a>
+<a href="/buscar?q={{urlquery .SearchQuery}}&ambito=europeo{{if .CaseDate}}&fecha={{.CaseDate}}{{end}}" class="toc-link {{if eq .AmbitoFilter "europeo"}}active{{end}}">Europeo</a>
+{{end}}
+
+{{define "content"}}
+<section class="norma-header">
+  <h1 class="norma-title">Resultados para «{{.SearchQuery}}»</h1>
+  <p style="margin:0;color:var(--text-muted);font-size:0.9rem;">
+  Búsqueda ejecutada en servidor (SQLite FTS5) · {{len .Result.Normas}} normas · {{len .Result.Articulos}} artículos · {{len .Result.Juris}} crónicas TS · {{len .Result.Sentencias}} sentencias
+</p>
+</section>
+
+{{if .Result.Corrections}}
+<div style="margin-bottom:16px;padding:10px 14px;border-radius:8px;background:var(--primary-soft);font-size:0.88rem;">
+  Mostrando resultados para
+  {{range $i, $c := .Result.Corrections}}{{if $i}}, {{end}}<strong>{{$c.Corrected}}</strong> (corrección de <em>{{$c.Original}}</em>){{end}}.
+</div>
+{{end}}
+
+{{if .Result.Normas}}
+<h2>Normas coincidentes ({{len .Result.Normas}})</h2>
+<div class="grid-cards" style="margin-bottom:28px;">
+  {{range .Result.Normas}}
+  <a href="/l/{{.IDBOE}}/title1{{if $.CaseDate}}?fecha={{$.CaseDate}}{{end}}" class="law-card">
+    <div>
+      <div class="norma-meta-tags">
+        <span class="tag">{{.IDBOE}}</span>
+        {{if .Ambito}}<span class="tag">{{.Ambito}}</span>{{end}}
+        {{if .Rango}}<span class="tag">{{.Rango}}</span>{{end}}
+      </div>
+      <h3>{{.Titulo}}</h3>
+    </div>
+    <div style="font-size:0.8rem;color:var(--text-muted);">{{.TotalArticulos}} artículos</div>
+  </a>
+  {{end}}
+</div>
+{{end}}
+
+<h2>Artículos coincidentes ({{len .Result.Articulos}})</h2>
+{{if .Result.Articulos}}
+<div style="display:flex;flex-direction:column;gap:10px;margin-bottom:32px;">
+  {{range .Result.Articulos}}
+  <a href="/l/{{.IDBOE}}/{{.BloqueSlug}}?q={{urlquery $.SearchQuery}}{{if $.CaseDate}}&fecha={{$.CaseDate}}{{end}}#art={{.NumArt}}" class="law-card">
+    <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;">
+      <strong style="color:var(--primary);">{{.ArtTitulo}}</strong>
+      <div style="display:flex;gap:6px;">
+        {{if .Ambito}}<span class="tag">{{.Ambito}}</span>{{end}}
+        <span class="tag">{{.IDBOE}}</span>
+      </div>
+    </div>
+    <div style="font-size:0.82rem;font-weight:600;color:var(--text-muted);">{{.NormaTitulo}}</div>
+    <p style="margin:4px 0 0;font-family:var(--font-legal);font-size:0.9rem;color:var(--text);line-height:1.5;">{{.SnippetHTML}}</p>
+  </a>
+  {{end}}
+</div>
+{{else}}
+<p style="color:var(--text-muted);margin-bottom:28px;">Sin coincidencias de artículos para los filtros seleccionados.</p>
+{{end}}
+
+{{if .Result.Sentencias}}
+<h2>Sentencias (Poder Judicial) ({{len .Result.Sentencias}})</h2>
+<div style="display:flex;flex-direction:column;gap:10px;margin-bottom:32px;">
+  {{range .Result.Sentencias}}
+  <a href="/sentencias/{{.ID}}" class="law-card">
+    <div class="norma-meta-tags">
+      {{if .Organo}}<span class="tag">{{.Organo}}</span>{{end}}
+      {{if .Fecha}}<span class="tag">{{.Fecha}}</span>{{end}}
+      {{if .ROJ}}<span class="tag">{{.ROJ}}</span>{{end}}
+      {{if .ECLI}}<span class="tag">{{.ECLI}}</span>{{end}}
+    </div>
+    <h3>{{.Titulo}}</h3>
+    <p style="margin:4px 0 0;font-size:0.88rem;color:var(--text-muted);">{{.SnippetHTML}}</p>
+  </a>
+  {{end}}
+</div>
+{{end}}
+
+{{if .Result.Juris}}
+<h2>Crónicas del Tribunal Supremo ({{len .Result.Juris}})</h2>
+<div style="display:flex;flex-direction:column;gap:10px;">
+  {{range .Result.Juris}}
+  <a href="/jurisprudencia/{{.ID}}" class="law-card">
+    <div class="norma-meta-tags">
+      <span class="tag">Crónica {{.Anio}}</span>
+      <span class="tag">{{.Sala}}</span>
+      <span class="tag">{{.ECLI}}</span>
+    </div>
+    <h3>{{.Titulo}}</h3>
+    <p style="margin:4px 0 0;font-size:0.88rem;color:var(--text-muted);">{{.SnippetHTML}}</p>
+  </a>
+  {{end}}
+</div>
+{{end}}
+{{end}}

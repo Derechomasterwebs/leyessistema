@@ -1,0 +1,74 @@
+{{define "layout"}}<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.Title}}</title>
+  <meta name="description" content="{{.Description}}">
+  <meta name="robots" content="{{if .NoIndex}}noindex, follow{{else}}index, follow{{end}}">
+  <link rel="canonical" href="{{.CanonicalURL}}">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="alternate" type="text/plain" title="LLM Agent Guide" href="/llms.txt">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="apple-touch-icon" href="/static/icons/ios/180.png">
+  <link rel="stylesheet" href="/static/css/styles.css">
+  {{if .JSONLD}}<script id="seo-jsonld" type="application/ld+json">{{.JSONLD}}</script>{{end}}
+  <script src="/static/js/app-pwa.js" defer></script>
+  <script src="/static/js/app-personalizer.js" defer></script>
+  <script src="/static/js/app.js" defer></script>
+</head>
+<body>
+  <header id="topbar">
+    <div class="topbar-left">
+      <button type="button" id="btn-toggle-sidebar" class="icon-btn" aria-label="Mostrar u ocultar menú">☰</button>
+      <a href="/" class="brand"><strong>LEX</strong> <span class="brand-sub">Legislación Consolidada</span></a>
+    </div>
+    <form id="global-search-form" action="/buscar" method="get" class="search-wrap" role="search">
+      <input type="search" id="global-search" name="q" value="{{.SearchQuery}}" placeholder="Buscar ley, sigla (cc, lpac, lgt) o término..." autocomplete="off">
+      <kbd class="search-kbd">/</kbd>
+    </form>
+    <div class="topbar-right">
+      <label class="date-wrap" title="Máquina del Tiempo: fecha del caso">
+        <span class="sr-only">Fecha del caso</span>
+        <input type="date" id="case-date-input" value="{{.CaseDate}}" aria-label="Fecha del caso">
+      </label>
+      <button type="button" id="btn-clear-date" class="icon-btn" {{if not .CaseDate}}hidden{{end}} title="Volver a fecha actual">✕</button>
+      <a href="/tablon" class="nav-pill">Tablón</a>
+      <a href="/novedades" class="nav-pill">Novedades{{if gt .NovedadesCount 0}} <span class="badge">{{.NovedadesCount}}</span>{{end}}</a>
+      <button type="button" id="btn-install-app" class="nav-pill" hidden>⬇ App</button>
+      <button type="button" id="btn-theme" class="icon-btn" aria-label="Cambiar tema claro u oscuro">◐</button>
+    </div>
+  </header>
+
+  {{if .CaseDate}}
+  <div id="time-machine-banner">
+    ⏱ Modo Máquina del Tiempo activo — Fecha del caso: <strong>{{.CaseDateHuman}}</strong> (mostrando redacciones vigentes en esa fecha; reformas posteriores ocultas).
+  </div>
+  {{end}}
+
+  <div id="workspace">
+    <div id="ui-backdrop"></div>
+    <aside id="sidebar" aria-label="Navegación lateral">
+      {{block "sidebar" .}}{{end}}
+    </aside>
+    <main id="reader">
+      {{block "content" .}}{{end}}
+      <footer id="lex-footer-controls" style="margin-top:36px;padding-top:14px;border-top:1px solid var(--border);font-size:0.76rem;color:var(--text-muted);display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;align-items:center;">
+        <span>Fuente: BOE Datos Abiertos (texto consolidado).</span>
+        <span style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+          <button type="button" id="btn-export-profile" class="art-btn">Exportar perfil</button>
+          <button type="button" id="btn-import-profile" class="art-btn">Importar perfil</button>
+          <input type="file" id="input-import-profile" accept="application/json" hidden>
+          <button type="button" id="btn-mini-tour" class="art-btn">? Mini tour</button>
+          <a href="/openapi.json" target="_blank" rel="noopener noreferrer" style="color:inherit;">OpenAPI 3.1</a> ·
+          <a href="/llms.txt" target="_blank" rel="noopener noreferrer" style="color:inherit;">llms.txt</a> ·
+          <a href="/admin" style="color:inherit;">Admin</a>
+        </span>
+      </footer>
+    </main>
+    <aside id="drawer" hidden aria-label="Panel de concordancias"></aside>
+  </div>
+
+  <button type="button" id="btn-scroll-top" aria-label="Volver arriba" title="Volver arriba">↑</button>
+</body>
+</html>{{end}}

@@ -1,0 +1,14 @@
+services:
+  leyesserver:
+    build: .
+    container_name: leyesserver
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    env_file:
+      - .env
+    volumes:
+      - leyesserver_data:/var/lib/leyesserver
+
+volumes:
+  leyesserver_data:

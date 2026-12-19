@@ -1,0 +1,189 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Config holds runtime configuration for leyesserver loaded from environment
+// variables (with sensible defaults for self-hosted Debian/Docker installs).
+type Config struct {
+	ListenAddr       string
+	SiteURL          string
+	DataDir          string
+	DBPath           string
+	PDFCacheDir      string
+	UploadsDir       string
+	EnvFile          string
+	BOERPS           float64
+	BOEWorkers       int
+	SyncInterval     time.Duration
+	SyncBatchLimit   int
+	AuditBatchLimit  int
+	RemisionesLimit  int
+	RetentionYears   int
+	GroqAPIKey       string
+	GroqModel        string
+	GroqDailyLimit   int
+	DefaultTokenTTL  time.Duration
+	WeasyPrintBin    string
+	PDFToTextBin     string
+	EnableScheduler  bool
+	CookieSecureAuto bool
+}
+
+// Load reads configuration from environment variables. If envPath is provided
+// (or /etc/leyesserver/leyesserver.env exists), simple KEY=VALUE pairs are
+// loaded without overriding variables already set in the process environment.
+func Load(envPath string) Config {
+	if envPath != "" {
+		loadEnvFile(envPath)
+	} else if fileExists("/etc/leyesserver/leyesserver.env") {
+		loadEnvFile("/etc/leyesserver/leyesserver.env")
+	} else if fileExists(".env") {
+		loadEnvFile(".env")
+	}
+
+	dataDir := getEnv("DATA_DIR", "/var/lib/leyesserver")
+	dbPath := getEnv("DB_PATH", filepath.Join(dataDir, "leyes.db"))
+	pdfCacheDir := getEnv("PDF_CACHE_DIR", filepath.Join(dataDir, "cache", "pdf"))
+	uploadsDir := getEnv("UPLOADS_DIR", filepath.Join(dataDir, "uploads"))
+
+	siteURL := strings.TrimRight(getEnv("SITE_URL", "https://bcloud.es.eu.org"), "/")
+	if !strings.HasPrefix(siteURL, "http://") && !strings.HasPrefix(siteURL, "https://") {
+		siteURL = "https://" + siteURL
+	}
+
+	return Config{
+		ListenAddr:       getEnv("LISTEN_ADDR", ":8080"),
+		SiteURL:          siteURL,
+		DataDir:          dataDir,
+		DBPath:           dbPath,
+		PDFCacheDir:      pdfCacheDir,
+		UploadsDir:       uploadsDir,
+		EnvFile:          envPath,
+		BOERPS:           getEnvFloat("BOE_RPS", 4.0),
+		BOEWorkers:       getEnvInt("BOE_WORKERS", 4),
+		SyncInterval:     getEnvDuration("SYNC_INTERVAL", 6*time.Hour),
+		SyncBatchLimit:   getEnvInt("SYNC_BATCH_LIMIT", 100),
+		AuditBatchLimit:  getEnvInt("AUDIT_BATCH_LIMIT", 300),
+		RemisionesLimit:  getEnvInt("REMISIONES_BATCH_LIMIT", 100),
+		RetentionYears:   getEnvInt("RETENTION_YEARS", 5),
+		GroqAPIKey:       strings.TrimSpace(os.Getenv("GROQ_API_KEY")),
+		GroqModel:        getEnv("GROQ_MODEL", "openai/gpt-oss-120b"),
+		GroqDailyLimit:   getEnvInt("GROQ_DAILY_LIMIT", 100),
+		DefaultTokenTTL:  getEnvDuration("ADMIN_TOKEN_TTL", 72*time.Hour),
+		WeasyPrintBin:    getEnv("WEASYPRINT_BIN", "weasyprint"),
+		PDFToTextBin:     getEnv("PDFTOTEXT_BIN", "pdftotext"),
+		EnableScheduler:  getEnvBool("ENABLE_SCHEDULER", true),
+		CookieSecureAuto: getEnvBool("COOKIE_SECURE_AUTO", true),
+	}
+}
+
+func (c Config) EnsureDirs() error {
+	dirs := []string{
+		c.DataDir,
+		filepath.Dir(c.DBPath),
+		c.PDFCacheDir,
+		c.UploadsDir,
+	}
+	for _, d := range dirs {
+		if d == "" || d == "." {
+			continue
+		}
+		if err := os.MkdirAll(d, 0o750); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func loadEnvFile(path string) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	for _, raw := range strings.Split(string(b), "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = strings.TrimPrefix(line, "export ")
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		v = strings.Trim(v, `"'`)
+		if k != "" && os.Getenv(k) == "" {
+			_ = os.Setenv(k, v)
+		}
+	}
+}
+
+func fileExists(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && !st.IsDir()
+}
+
+func getEnv(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func getEnvInt(key string, fallback int) int {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return fallback
+	}
+	return n
+}
+
+func getEnvFloat(key string, fallback float64) float64 {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil || f <= 0 {
+		return fallback
+	}
+	return f
+}
+
+func getEnvBool(key string, fallback bool) bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
+	if v == "" {
+		return fallback
+	}
+	switch v {
+	case "1", "true", "yes", "on", "si", "sí":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	default:
+		return fallback
+	}
+}
+
+func getEnvDuration(key string, fallback time.Duration) time.Duration {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d <= 0 {
+		return fallback
+	}
+	return d
+}

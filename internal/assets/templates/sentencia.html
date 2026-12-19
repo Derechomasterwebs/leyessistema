@@ -1,0 +1,27 @@
+{{define "sidebar"}}
+<div class="sidebar-section-title">Sentencia</div>
+<a href="/" class="toc-link">← Inicio y buscador</a>
+{{if .Vinculos}}
+<div class="sidebar-section-title">Leyes y artículos citados ({{len .Vinculos}})</div>
+  {{range .Vinculos}}
+  <a href="/l/{{.IDBOE}}/title1{{if .ArtSlug}}#art={{.NumArt}}{{end}}" class="toc-link">
+    <strong>{{.IDBOE}}</strong>{{if .ArtSlug}} · {{.ArtSlug}}{{end}}<br>
+    <span style="font-size:0.74rem;color:var(--text-muted);">{{.NormaTitulo}}</span>
+  </a>
+  {{end}}
+{{end}}
+{{end}}
+
+{{define "content"}}
+<article class="articulo-card">
+  <div class="norma-meta-tags">
+    {{if .Sentencia.Organo}}<span class="tag">{{.Sentencia.Organo}}</span>{{end}}
+    {{if .Sentencia.Fecha}}<span class="tag">{{.Sentencia.Fecha}}</span>{{end}}
+    {{if .Sentencia.ROJ}}<span class="tag">{{.Sentencia.ROJ}}</span>{{end}}
+    {{if .Sentencia.ECLI}}<button type="button" class="art-btn btn-copy-ecli" data-ecli="{{.Sentencia.ECLI}}">{{.Sentencia.ECLI}}</button>{{end}}
+  </div>
+  <h1 class="norma-title" style="margin-top:8px;">{{.Sentencia.Titulo}}</h1>
+  {{if .Sentencia.Ponente}}<p style="font-size:0.86rem;color:var(--text-muted);margin-top:0;"><strong>Ponente:</strong> {{.Sentencia.Ponente}}</p>{{end}}
+  <div class="articulo-body">{{.BodyHTML}}</div>
+</article>
+{{end}}

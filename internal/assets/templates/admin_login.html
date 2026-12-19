@@ -1,0 +1,23 @@
+{{define "sidebar"}}
+<div class="sidebar-section-title">Administración</div>
+<a href="/" class="toc-link">← Volver al portal</a>
+{{end}}
+
+{{define "content"}}
+<section class="norma-header" style="max-width:480px;">
+  <h1 class="norma-title">Acceso de Administración</h1>
+  <p style="color:var(--text-muted);font-size:0.9rem;">
+    Genera un token temporal (72 h por defecto) desde la terminal del servidor ejecutando:
+  </p>
+  <pre style="padding:10px 12px;border-radius:8px;background:var(--surface-alt);border:1px solid var(--border);overflow-x:auto;"><code>sudo leyesserver access</code></pre>
+  {{if .Error}}
+  <div style="padding:10px 12px;border-radius:8px;background:var(--danger-soft);color:var(--danger);font-weight:600;margin:12px 0;">
+    {{.Error}}
+  </div>
+  {{end}}
+  <form method="post" action="/admin/login" style="display:flex;flex-direction:column;gap:10px;margin-top:14px;">
+    <input type="password" name="token" placeholder="lx_..." class="filter-input" required autocomplete="off" style="width:100%;box-sizing:border-box;">
+    <button type="submit" class="nav-pill active" style="align-self:flex-start;">Entrar al panel</button>
+  </form>
+</section>
+{{end}}

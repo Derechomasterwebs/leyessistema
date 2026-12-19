@@ -1,0 +1,93 @@
+{{define "sidebar"}}
+<div class="sidebar-section-title">Panel Admin</div>
+<a href="/admin" class="toc-link active">Estado y acciones</a>
+<a href="/" class="toc-link">← Volver al portal</a>
+<form method="post" action="/admin/logout" style="margin-top:12px;">
+  <button type="submit" class="art-btn" style="width:100%;">Cerrar sesión</button>
+</form>
+{{end}}
+
+{{define "content"}}
+<header class="norma-header">
+  <h1 class="norma-title">Panel de Administración — leyesserver</h1>
+  <p style="margin:0;color:var(--text-muted);font-size:0.9rem;">
+    Sesión activa hasta <strong>{{.SessionExpires}}</strong> · WeasyPrint PDF: <strong>{{if .PDFReady}}disponible{{else}}no instalado{{end}}</strong> · Groq IA: <strong>{{if .GroqReady}}configurada{{else}}no configurada{{end}}</strong>
+  </p>
+</header>
+
+{{if .Flash}}
+<div style="padding:12px;border-radius:8px;background:var(--primary-soft);margin-bottom:16px;font-weight:600;">{{.Flash}}</div>
+{{end}}
+
+<div class="grid-cards" style="margin-bottom:24px;">
+  <div class="law-card"><strong>{{.Stats.TotalNormas}}</strong><span style="color:var(--text-muted);font-size:0.84rem;">Normas indexadas</span></div>
+  <div class="law-card"><strong>{{.Stats.TotalArticulos}}</strong><span style="color:var(--text-muted);font-size:0.84rem;">Artículos consolidados</span></div>
+  <div class="law-card"><strong>{{.Stats.PendientesCola}}</strong><span style="color:var(--text-muted);font-size:0.84rem;">Pendientes en cola sync</span></div>
+  <div class="law-card"><strong>{{.Stats.TotalDescartadas}}</strong><span style="color:var(--text-muted);font-size:0.84rem;">Descartadas (lista negra)</span></div>
+  <div class="law-card"><strong>{{.Stats.TotalJuris}}</strong><span style="color:var(--text-muted);font-size:0.84rem;">Notas Crónicas TS ({{.Stats.NotasIAPendientes}} IA pend.)</span></div>
+  <div class="law-card"><strong>{{.Stats.TotalSentencias}}</strong><span style="color:var(--text-muted);font-size:0.84rem;">Sentencias Poder Judicial</span></div>
+  <div class="law-card"><strong>{{.Stats.TokensActivos}}</strong><span style="color:var(--text-muted);font-size:0.84rem;">Tokens admin activos</span></div>
+</div>
+
+<h2>Acciones de mantenimiento</h2>
+<div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:28px;">
+  <form method="post" action="/admin/jobs/sync"><button type="submit" class="nav-pill active">▶ Sincronizar BOE (lote)</button></form>
+  <form method="post" action="/admin/jobs/sync-full"><button type="submit" class="nav-pill">⟳ Sincronización completa</button></form>
+  <form method="post" action="/admin/jobs/audit"><button type="submit" class="nav-pill">🔍 Auditar metadatos</button></form>
+  <form method="post" action="/admin/jobs/remisiones"><button type="submit" class="nav-pill">🔗 Actualizar remisiones</button></form>
+  <form method="post" action="/admin/jobs/gc"><button type="submit" class="nav-pill">🧹 Garbage Collector</button></form>
+  <form method="post" action="/admin/jobs/alias-ia"><button type="submit" class="nav-pill">✨ Alias IA (Groq)</button></form>
+  <form method="post" action="/admin/jobs/cronicas-ia"><button type="submit" class="nav-pill">⚖️ Completar IA Crónicas</button></form>
+  <form method="post" action="/admin/jobs/reset-alias-ia"><button type="submit" class="nav-pill">↺ Reset Alias IA</button></form>
+</div>
+
+<h2>Subir carpeta de Sentencias (Poder Judicial / PDF)</h2>
+<div class="articulo-card" style="margin-bottom:20px;">
+  <p style="font-size:0.88rem;color:var(--text-muted);margin-top:0;">
+    Selecciona una carpeta con sentencias en PDF (o varios archivos PDF). El sistema extrae el texto, las indexa en la búsqueda FTS5 con su propia página (<code>/sentencias/{id}</code>), enlaza los artículos citados y <strong>elimina inmediatamente todos los PDFs originales</strong>.
+  </p>
+  <form method="post" action="/admin/sentencias/upload" enctype="multipart/form-data" style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+    <input type="file" name="pdfs" accept="application/pdf" webkitdirectory multiple required>
+    <button type="submit" class="nav-pill active">Procesar carpeta de sentencias</button>
+  </form>
+</div>
+
+<h2>Subir Crónicas de Jurisprudencia TS (PDF)</h2>
+<div class="articulo-card" style="margin-bottom:28px;">
+  <p style="font-size:0.88rem;color:var(--text-muted);margin-top:0;">
+    Las crónicas se muestran desplegables dentro de los propios artículos y se procesan exigiendo ECLI válido. <strong>El PDF original se elimina automáticamente tras extraer el texto.</strong>
+  </p>
+  <form method="post" action="/admin/cronicas/upload" enctype="multipart/form-data" style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+    <input type="file" name="pdf" accept="application/pdf" required>
+    <label style="font-size:0.85rem;display:inline-flex;align-items:center;gap:5px;">
+      <input type="checkbox" name="usar_ia" value="1" checked> Usar Groq en notas huérfanas
+    </label>
+    <button type="submit" class="nav-pill active">Procesar Crónica PDF</button>
+  </form>
+</div>
+
+<h2>Últimas ejecuciones (<code>sync_runs</code>)</h2>
+<div style="overflow-x:auto;">
+  <table style="width:100%;border-collapse:collapse;font-size:0.84rem;">
+    <thead>
+      <tr style="text-align:left;border-bottom:1px solid var(--border);">
+        <th style="padding:6px;">ID</th><th style="padding:6px;">Tipo</th><th style="padding:6px;">Inicio</th>
+        <th style="padding:6px;">Estado</th><th style="padding:6px;">Resumen / Error</th>
+      </tr>
+    </thead>
+    <tbody>
+      {{range .Runs}}
+      <tr style="border-bottom:1px solid var(--border);">
+        <td style="padding:6px;">#{{.ID}}</td>
+        <td style="padding:6px;"><code>{{.Tipo}}</code></td>
+        <td style="padding:6px;">{{.StartedAt}}</td>
+        <td style="padding:6px;"><span class="tag {{if eq .Estado "error"}}derogada{{else if eq .Estado "ok"}}vigente{{end}}">{{.Estado}}</span></td>
+        <td style="padding:6px;">{{if .ErrorMsg}}{{.ErrorMsg}}{{else}}{{.Resumen}}{{end}}</td>
+      </tr>
+      {{else}}
+      <tr><td colspan="5" style="padding:8px;color:var(--text-muted);">Aún no hay ejecuciones registradas.</td></tr>
+      {{end}}
+    </tbody>
+  </table>
+</div>
+{{end}}

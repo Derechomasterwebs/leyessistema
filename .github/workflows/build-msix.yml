@@ -1,0 +1,37 @@
+name: Empaquetar y Probar MSIX (Edge WebView2) para Microsoft Store
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-msix:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout código
+        uses: actions/checkout@v4
+
+      - name: Publicar wrapper WebView2 y copiar activos Windows
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path build_pkg\Assets, build_pkg\app | Out-Null
+          dotnet publish store\app\bcloud-portal.csproj -c Release -r win-x64 -o build_pkg\app
+          Get-ChildItem build_pkg\app -Filter "*.pdb" -Recurse | Remove-Item -Force -ErrorAction SilentlyContinue
+          Copy-Item store\AppxManifest.xml build_pkg\AppxManifest.xml -Force
+          Copy-Item internal\assets\static\icons\windows\StoreLogo.scale-100.png build_pkg\Assets\StoreLogo.png -Force
+          Copy-Item internal\assets\static\icons\windows\Square150x150Logo.scale-100.png build_pkg\Assets\Square150x150Logo.png -Force
+          Copy-Item internal\assets\static\icons\windows\Square44x44Logo.scale-100.png build_pkg\Assets\Square44x44Logo.png -Force
+          Copy-Item internal\assets\static\icons\windows\Wide310x150Logo.scale-100.png build_pkg\Assets\Wide310x150Logo.png -Force
+
+      - name: Empaquetar MSIX con makeappx
+        shell: pwsh
+        run: |
+          $makeappx = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter "makeappx.exe" |
+            Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $makeappx) { throw "No se encontró makeappx.exe" }
+          & $makeappx.FullName pack /d build_pkg /p bcloud-portal.msix /o
+
+      - name: Subir paquete MSIX para Microsoft Store
+        uses: actions/upload-artifact@v4
+        with:
+          name: bcloud-portal-store-package
+          path: bcloud-portal.msix

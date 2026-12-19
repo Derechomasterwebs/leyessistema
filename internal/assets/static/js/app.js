@@ -1,0 +1,405 @@
+(() => {
+  "use strict";
+
+  const SEARCH_HISTORY_KEY = "lex_search_history_v1";
+  const MAX_HISTORY = 15;
+
+  function getTheme() {
+    return localStorage.getItem("lex_theme") || "";
+  }
+  function setTheme(theme) {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem("lex_theme", theme);
+  }
+
+  function getSearchHistory() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(SEARCH_HISTORY_KEY) || "[]");
+      return Array.isArray(raw) ? raw : [];
+    } catch {
+      return [];
+    }
+  }
+  function saveSearchHistory(term) {
+    const clean = (term || "").trim();
+    if (clean.length < 3) return;
+    const prev = getSearchHistory().filter((x) => x.toLowerCase() !== clean.toLowerCase());
+    prev.unshift(clean);
+    localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(prev.slice(0, MAX_HISTORY)));
+  }
+
+  function getCaseDate() {
+    const input = document.getElementById("case-date-input");
+    if (input && input.value) return input.value;
+    return sessionStorage.getItem("lex_case_date") || "";
+  }
+
+  function escapeHtml(s) {
+    return String(s || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function updateURLDateParam(dateVal) {
+    const url = new URL(window.location.href);
+    if (dateVal) {
+      url.searchParams.set("fecha", dateVal);
+      sessionStorage.setItem("lex_case_date", dateVal);
+    } else {
+      url.searchParams.delete("fecha");
+      sessionStorage.removeItem("lex_case_date");
+    }
+    window.location.href = url.toString();
+  }
+
+  function focusHashArticle() {
+    const hash = window.location.hash.replace(/^#/, "");
+    if (!hash) return;
+    const params = new URLSearchParams(hash);
+    const art = params.get("art");
+    if (!art) return;
+    const slug = art.startsWith("art-") ? art.toLowerCase() : "art-" + art.toLowerCase().replace(/\s+/g, "-");
+    document.querySelectorAll(".articulo-card.focused").forEach((el) => el.classList.remove("focused"));
+    const el = document.getElementById(slug);
+    if (el) {
+      el.classList.add("focused");
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }
+
+  async function openConcordanciasDrawer(idBoe, artSlug) {
+    const drawer = document.getElementById("drawer");
+    if (!drawer) return;
+    drawer.hidden = false;
+    drawer.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;"><strong>Concordancias (${escapeHtml(artSlug)})</strong><button id="btn-close-drawer" class="icon-btn" aria-label="Cerrar">✕</button></div><p style="font-size:0.84rem;color:var(--text-muted);">Cargando desde servidor...</p>`;
+    const bindClose = () => {
+      const btn = document.getElementById("btn-close-drawer");
+      if (btn) btn.onclick = () => { drawer.hidden = true; };
+    };
+    bindClose();
+
+    try {
+      const resp = await fetch(`/api/v1/normas/${encodeURIComponent(idBoe)}/articulos/${encodeURIComponent(artSlug)}/concordancias`);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      const citas = data.citasArticulo || [];
+      const salientes = data.citasSalientes || [];
+      const citadaPor = data.citadaPor || [];
+
+      drawer.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+          <strong>Concordancias (${escapeHtml(artSlug)})</strong>
+          <button id="btn-close-drawer" class="icon-btn" aria-label="Cerrar concordancias">✕</button>
+        </div>
+        <div class="sidebar-section-title">Preceptos citados en este artículo (${citas.length})</div>
+        ${citas.length ? citas.map((c) => {
+          const num = String(c.articulo || "").replace(/^art-/, "");
+          const href = c.idBoe === idBoe ? `#art=${encodeURIComponent(num)}` : `/l/${encodeURIComponent(c.idBoe)}/title1#art=${encodeURIComponent(num)}`;
+          return `<a href="${href}" class="toc-link"><strong>${escapeHtml(c.texto)}</strong><br><span style="font-size:0.76rem;color:var(--text-muted);">${escapeHtml(c.tituloDestino || c.idBoe)}</span></a>`;
+        }).join("") : `<p style="font-size:0.84rem;color:var(--text-muted);">Sin remisiones directas detectadas.</p>`}
+        ${salientes.length ? `
+          <div class="sidebar-section-title" style="margin-top:20px;">Normas modificadas o citadas por esta ley (${salientes.length})</div>
+          ${salientes.map((ref) => `<a href="/l/${encodeURIComponent(ref.idBoe)}/title1" class="toc-link"><span class="tag">${escapeHtml(ref.relacion)}</span> ${escapeHtml(ref.idBoe)}<br><span style="font-size:0.76rem;color:var(--text-muted);">${escapeHtml(ref.titulo || "")}</span></a>`).join("")}
+        ` : ""}
+        <div class="sidebar-section-title" style="margin-top:20px;">Normas que modifican o citan esta ley (${citadaPor.length})</div>
+        ${citadaPor.length ? citadaPor.map((ref) => `<a href="/l/${encodeURIComponent(ref.idBoe)}/title1" class="toc-link"><span class="tag">${escapeHtml(ref.relacion)}</span> ${escapeHtml(ref.idBoe)}<br><span style="font-size:0.76rem;color:var(--text-muted);">${escapeHtml(ref.titulo || "")}</span></a>`).join("")
+        : `<p style="font-size:0.84rem;color:var(--text-muted);">Sin referencias posteriores registradas aún.</p>`}
+      `;
+      bindClose();
+    } catch {
+      drawer.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;"><strong>Concordancias</strong><button id="btn-close-drawer" class="icon-btn">✕</button></div><p style="font-size:0.84rem;color:var(--danger);">No se pudieron cargar las concordancias.</p>`;
+      bindClose();
+    }
+  }
+
+  function initGlobalUI() {
+    const savedTheme = getTheme();
+    if (savedTheme) document.documentElement.dataset.theme = savedTheme;
+
+    const btnTheme = document.getElementById("btn-theme");
+    if (btnTheme) {
+      btnTheme.onclick = () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+    }
+
+    const sidebar = document.getElementById("sidebar");
+    const btnSidebar = document.getElementById("btn-toggle-sidebar");
+    if (btnSidebar && sidebar) {
+      if (window.innerWidth <= 768) sidebar.classList.add("collapsed");
+      btnSidebar.onclick = () => sidebar.classList.toggle("collapsed");
+    }
+
+    // Backdrop for mobile/tablet overlays
+    const backdrop = document.getElementById("ui-backdrop");
+    const drawer = document.getElementById("drawer");
+    if (backdrop && sidebar && drawer) {
+      const syncBackdrop = () => {
+        const isMobile = window.innerWidth <= 768;
+        const isTablet = window.innerWidth <= 1024;
+        const sideOpen = isMobile && !sidebar.classList.contains("collapsed");
+        const drawerOpen = isTablet && !drawer.hidden;
+        backdrop.classList.toggle("active", sideOpen || drawerOpen);
+      };
+      backdrop.onclick = () => {
+        if (window.innerWidth <= 768) sidebar.classList.add("collapsed");
+        drawer.hidden = true;
+        syncBackdrop();
+      };
+      new MutationObserver(syncBackdrop).observe(sidebar, { attributes: true, attributeFilter: ["class"] });
+      new MutationObserver(syncBackdrop).observe(drawer, { attributes: true, attributeFilter: ["hidden"] });
+      window.addEventListener("resize", syncBackdrop, { passive: true });
+    }
+
+    // Time machine date selector
+    const dateInput = document.getElementById("case-date-input");
+    const btnClearDate = document.getElementById("btn-clear-date");
+    if (dateInput) {
+      const urlFecha = new URL(window.location.href).searchParams.get("fecha");
+      if (urlFecha) {
+        sessionStorage.setItem("lex_case_date", urlFecha);
+        dateInput.value = urlFecha;
+      }
+      dateInput.addEventListener("change", () => updateURLDateParam(dateInput.value || ""));
+    }
+    if (btnClearDate) {
+      btnClearDate.onclick = () => updateURLDateParam("");
+    }
+
+    // Save search query into local history when submitting /buscar
+    const globalSearchForm = document.getElementById("global-search-form");
+    const globalSearchInput = document.getElementById("global-search");
+    if (globalSearchForm && globalSearchInput) {
+      globalSearchForm.addEventListener("submit", () => {
+        saveSearchHistory(globalSearchInput.value);
+      });
+    }
+
+    // Render recent searches chips if slot exists
+    const recentSlot = document.getElementById("recent-searches-slot");
+    if (recentSlot) {
+      const hist = getSearchHistory();
+      if (hist.length) {
+        recentSlot.innerHTML = `<span style="font-size:0.78rem;color:var(--text-muted);">Búsquedas recientes:</span> ` +
+          hist.map((h) => `<a href="/buscar?q=${encodeURIComponent(h)}" class="art-btn">${escapeHtml(h)}</a>`).join(" ");
+      }
+    }
+
+    // Keyboard shortcuts: "/" focuses search, "Esc" closes drawer or blurs
+    document.addEventListener("keydown", (ev) => {
+      const tag = (document.activeElement && document.activeElement.tagName) || "";
+      if (ev.key === "/" && tag !== "INPUT" && tag !== "TEXTAREA") {
+        ev.preventDefault();
+        if (globalSearchInput) globalSearchInput.focus();
+      } else if (ev.key === "Escape") {
+        if (drawer && !drawer.hidden) {
+          drawer.hidden = true;
+        } else if (globalSearchInput && document.activeElement === globalSearchInput) {
+          globalSearchInput.blur();
+        }
+      }
+    });
+
+    // Scroll to top floating button
+    const btnTop = document.getElementById("btn-scroll-top");
+    if (btnTop) {
+      const update = () => { btnTop.classList.toggle("visible", window.scrollY > 380); };
+      window.addEventListener("scroll", update, { passive: true });
+      btnTop.onclick = () => window.scrollTo({ top: 0, behavior: "smooth" });
+      update();
+    }
+
+    // Delegated article actions (Citar, Enlace, Concordancias, ECLI)
+    document.addEventListener("click", (ev) => {
+      const btnCopy = ev.target.closest(".btn-copy-cita");
+      if (btnCopy) {
+        const card = btnCopy.closest(".articulo-card");
+        if (!card) return;
+        const bodyEl = card.querySelector(".articulo-body");
+        const tituloArt = card.dataset.titulo || "";
+        const normaTitulo = btnCopy.dataset.normaTitulo || "";
+        const idBoe = btnCopy.dataset.idBoe || "";
+        const fecha = getCaseDate();
+        const notaFecha = fecha ? ` [Redacción vigente a ${fecha}]` : "";
+        const txt = `${tituloArt} — ${normaTitulo} (${idBoe})${notaFecha}:\n\n«${bodyEl ? bodyEl.innerText.trim() : ""}»`;
+        navigator.clipboard.writeText(txt).catch(() => {});
+        if (window.LEX_PERSONALIZER && idBoe) {
+          window.LEX_PERSONALIZER.recordInteraction(idBoe, { titulo: normaTitulo }, 2.0, "");
+        }
+        btnCopy.textContent = "Copiado ✓";
+        setTimeout(() => { btnCopy.textContent = "Citar"; }, 1600);
+        return;
+      }
+
+      const btnLink = ev.target.closest(".btn-copy-link");
+      if (btnLink) {
+        const idBoe = btnLink.dataset.idBoe || "";
+        const bloque = btnLink.dataset.bloque || "title1";
+        const artSlug = btnLink.dataset.art || "";
+        const num = artSlug.replace(/^art-/, "");
+        const url = `${window.location.origin}/l/${idBoe}/${bloque}#art=${num}`;
+        navigator.clipboard.writeText(url).catch(() => {});
+        btnLink.textContent = "URL copiada ✓";
+        setTimeout(() => { btnLink.textContent = "Enlace"; }, 1600);
+        return;
+      }
+
+      const btnConc = ev.target.closest(".btn-concordancias");
+      if (btnConc) {
+        openConcordanciasDrawer(btnConc.dataset.idBoe, btnConc.dataset.art);
+        return;
+      }
+
+      const btnEcli = ev.target.closest(".btn-copy-ecli");
+      if (btnEcli) {
+        const ecli = btnEcli.dataset.ecli || "";
+        navigator.clipboard.writeText(ecli).catch(() => {});
+        btnEcli.textContent = "ECLI copiado ✓";
+        setTimeout(() => { btnEcli.textContent = ecli; }, 1600);
+      }
+    });
+
+    // In-view quick filter & hide repealed
+    const filterInput = document.getElementById("in-law-filter");
+    const chkDerogados = document.getElementById("chk-hide-derogados");
+    const applyFilter = () => {
+      const q = (filterInput ? filterInput.value : "").trim().toLowerCase();
+      const hideDer = chkDerogados ? chkDerogados.checked : false;
+      document.querySelectorAll("#articles-container .articulo-card").forEach((card) => {
+        const isDer = card.classList.contains("derogado");
+        const txt = (card.textContent || "").toLowerCase();
+        const visible = (!hideDer || !isDer) && (!q || txt.includes(q));
+        card.style.display = visible ? "" : "none";
+      });
+    };
+    if (filterInput) filterInput.addEventListener("input", applyFilter);
+    if (chkDerogados) chkDerogados.addEventListener("change", applyFilter);
+
+    // Server-backed in-law FTS5 search in sidebar
+    const sideInput = document.getElementById("sidebar-law-search-input");
+    const sideResults = document.getElementById("sidebar-law-search-results");
+    if (sideInput && sideResults) {
+      const idBoe = sideInput.dataset.idBoe;
+      let timer;
+      sideInput.addEventListener("input", () => {
+        clearTimeout(timer);
+        const q = sideInput.value.trim();
+        if (!q) { sideResults.innerHTML = ""; return; }
+        timer = setTimeout(async () => {
+          try {
+            const fecha = encodeURIComponent(getCaseDate());
+            const resp = await fetch(`/l/${encodeURIComponent(idBoe)}/buscar?q=${encodeURIComponent(q)}&fecha=${fecha}`);
+            if (resp.ok) sideResults.innerHTML = await resp.text();
+          } catch {}
+        }, 200);
+      });
+    }
+
+    // Record visit for local personalizer if on a norm page
+    const normaMeta = document.getElementById("norma-meta-marker");
+    if (normaMeta && window.LEX_PERSONALIZER) {
+      window.LEX_PERSONALIZER.recordInteraction(
+        normaMeta.dataset.idBoe,
+        { titulo: normaMeta.dataset.titulo, ambito: normaMeta.dataset.ambito, rango: normaMeta.dataset.rango },
+        1.0,
+        normaMeta.dataset.bloque || ""
+      );
+    }
+
+    // Infinite scroll batch loader for /completa
+    const sentinel = document.getElementById("scroll-sentinel");
+    if (sentinel && sentinel.dataset.nextUrl) {
+      let loading = false;
+      const obs = new IntersectionObserver(async (entries) => {
+        if (loading || !entries[0].isIntersecting) return;
+        const nextUrl = sentinel.dataset.nextUrl;
+        if (!nextUrl) { obs.disconnect(); return; }
+        loading = true;
+        try {
+          const resp = await fetch(nextUrl);
+          if (!resp.ok) throw new Error();
+          const html = await resp.text();
+          const tmp = document.createElement("div");
+          tmp.innerHTML = html;
+          const container = document.getElementById("articles-container");
+          const newSentinel = tmp.querySelector("#next-batch-marker");
+          if (newSentinel) {
+            sentinel.dataset.nextUrl = newSentinel.dataset.nextUrl || "";
+            newSentinel.remove();
+          } else {
+            sentinel.dataset.nextUrl = "";
+          }
+          while (tmp.firstChild) container.appendChild(tmp.firstChild);
+          if (!sentinel.dataset.nextUrl) {
+            sentinel.remove();
+            obs.disconnect();
+          }
+        } catch {
+          obs.disconnect();
+        } finally {
+          loading = false;
+        }
+      }, { rootMargin: "450px" });
+      obs.observe(sentinel);
+    }
+
+    // Toggle favorite button (PWA/Store mode)
+    const btnFav = document.getElementById("btn-toggle-fav");
+    if (btnFav && window.LEX_PWA) {
+      const idBoe = btnFav.dataset.idBoe;
+      const syncBtn = () => {
+        const isFav = window.LEX_PWA.isFavorite(idBoe);
+        btnFav.textContent = isFav ? "★ Guardada offline" : "☆ Guardar offline";
+        btnFav.classList.toggle("active", isFav);
+      };
+      syncBtn();
+      btnFav.onclick = async () => {
+        await window.LEX_PWA.toggleFavorite({
+          idBoe,
+          titulo: btnFav.dataset.titulo || idBoe,
+          fechaActualizacionBoe: btnFav.dataset.fechaAct || "",
+        });
+        syncBtn();
+      };
+    }
+
+    // Inline Crónicas TS full review loader
+    document.addEventListener("toggle", async (ev) => {
+      const det = ev.target;
+      if (!det || !det.classList || !det.classList.contains("jurisprudencia-full") || !det.open) return;
+      if (det.dataset.loaded === "1") return;
+      const jid = det.dataset.jurisId;
+      const bodyEl = det.querySelector(".jurisprudencia-full-body");
+      if (!jid || !bodyEl) return;
+      try {
+        const resp = await fetch(`/api/v1/jurisprudencia/${encodeURIComponent(jid)}/html`);
+        if (!resp.ok) throw new Error();
+        bodyEl.innerHTML = await resp.text();
+        det.dataset.loaded = "1";
+      } catch {
+        bodyEl.textContent = "No se pudo cargar la reseña completa.";
+      }
+    }, true);
+
+    // Highlight ?q=... terms inside opened article bodies (accent-insensitive)
+    const urlQ = (new URL(window.location.href).searchParams.get("q") || "").trim();
+    if (urlQ.length >= 2) {
+      const map = { a: "[aáàäâ]", e: "[eéèëê]", i: "[iíìïî]", o: "[oóòöô]", u: "[uúùüû]", n: "[nñ]" };
+      const terms = urlQ.split(/\s+/).filter((t) => t.length >= 2).map((t) =>
+        t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+          .split("").map((ch) => map[ch] || ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("")
+      );
+      if (terms.length) {
+        const rx = new RegExp(`(${terms.join("|")})(?![^<]*>)`, "gi");
+        document.querySelectorAll("#articles-container .articulo-body").forEach((body) => {
+          body.innerHTML = body.innerHTML.replace(rx, "<mark>$1</mark>");
+        });
+      }
+    }
+
+    focusHashArticle();
+    window.addEventListener("hashchange", focusHashArticle);
+  }
+
+  document.addEventListener("DOMContentLoaded", initGlobalUI);
+})();

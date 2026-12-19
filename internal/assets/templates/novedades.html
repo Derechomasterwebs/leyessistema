@@ -1,0 +1,36 @@
+{{define "sidebar"}}
+<div class="sidebar-section-title">Secciones</div>
+<a href="/" class="toc-link">Inicio y buscador</a>
+<a href="/novedades" class="toc-link active">Novedades (30 días)</a>
+<a href="/tablon" class="toc-link">Tablón de cambios</a>
+{{end}}
+
+{{define "content"}}
+<header class="norma-header">
+  <h1 class="norma-title">Novedades Normativas (Últimos 30 días y Vacatio Legis)</h1>
+  <p style="margin:0;color:var(--text-muted);">{{len .Items}} alertas registradas</p>
+</header>
+
+{{if .Items}}
+  {{range .Items}}
+  <article class="articulo-card">
+    <div class="norma-meta-tags">
+      <span class="tag">{{.FechaHuman}}</span>
+      <span class="tag {{if eq .Tipo "derogacion"}}derogada{{else if eq .Tipo "proxima_entrada_vigor"}}vacatio{{else}}vigente{{end}}">{{.TipoLabel}}</span>
+      <span class="tag">{{.IDBOE}}</span>
+      {{if .Ambito}}<span class="tag">{{.Ambito}}</span>{{end}}
+    </div>
+    <h3 style="margin:6px 0;"><a href="/l/{{.IDBOE}}/title1" style="color:var(--primary);text-decoration:none;">{{.Titulo}}</a></h3>
+    {{if .Cambios}}
+    <ul style="font-size:0.86rem;color:var(--text-muted);margin:8px 0 0;">
+      {{range .Cambios}}
+      <li><a href="/l/{{$.IDBOE}}/title1#art={{.NumArt}}">{{.Titulo}}</a>{{if .Nota}}: {{.Nota}}{{end}}</li>
+      {{end}}
+    </ul>
+    {{end}}
+  </article>
+  {{end}}
+{{else}}
+  <p style="color:var(--text-muted);">Sin novedades registradas en los últimos 30 días.</p>
+{{end}}
+{{end}}
