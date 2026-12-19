@@ -11,6 +11,46 @@ const BATCH_SIZE = 100;
 
 let apBusy = false;
 let apStopRequested = false;
+let swHeartbeatTimer = null;
+
+function startKeepAliveHeartbeat() {
+  setKeepAwake(true);
+  if (swHeartbeatTimer) return;
+  // Mantiene vivo el service worker de Edge MV3 y reafirma chrome.power cada 15s
+  // para evitar que se duerma a mitad de una descarga y que Windows suspenda el PC.
+  swHeartbeatTimer = setInterval(() => {
+    setKeepAwake(true);
+    try {
+      chrome.runtime.getPlatformInfo(() => {});
+    } catch {
+      // ignore
+    }
+    chrome.storage.local.set({ autopilotLastHeartbeat: Date.now() }).catch(() => {});
+  }, 15000);
+}
+
+function stopKeepAliveHeartbeat() {
+  if (swHeartbeatTimer) {
+    clearInterval(swHeartbeatTimer);
+    swHeartbeatTimer = null;
+  }
+  setKeepAwake(false);
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 25000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } catch (err) {
+    if (err && err.name === "AbortError") {
+      throw new Error(`Tiempo de espera agotado (${Math.round(timeoutMs / 1000)}s)`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 async function getSession() {
   return await chrome.storage.local.get([
@@ -23,6 +63,7 @@ async function getSession() {
     "autopilotEnabled",
     "autopilotState",
     "autopilotMessage",
+    "autopilotLastHeartbeat",
     "autopilotWindowId",
     "autopilotTabId",
     "autopilotFecha",
@@ -92,7 +133,7 @@ function sleepRandom(minSec, maxSec) {
 }
 
 if (chrome.runtime.onSuspend) {
-  chrome.runtime.onSuspend.addListener(() => setKeepAwake(false));
+  chrome.runtime.onSuspend.addListener(() => stopKeepAliveHeartbeat());
 }
 
 // Si cierras manualmente la ventana dedicada, el autopiloto se detiene limpio.
@@ -100,7 +141,7 @@ chrome.windows.onRemoved.addListener(async (winId) => {
   const s = await getSession();
   if (s.autopilotWindowId && s.autopilotWindowId === winId) {
     apStopRequested = true;
-    setKeepAwake(false);
+    stopKeepAliveHeartbeat();
     await setAutopilot({
       autopilotWindowId: null,
       autopilotTabId: null,
@@ -114,25 +155,37 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name !== ALARM_NAME) return;
   const s = await getSession();
   if (!s.autopilotEnabled || !s.token || !s.serverUrl) return;
-  if (s.autopilotState === "paused_captcha" || s.autopilotState === "paused_limit" || apBusy) return;
-  runAutopilotCycle(false).catch(() => {});
+  if (s.autopilotState === "paused_captcha" || s.autopilotState === "paused_limit") return;
+  if (apBusy) {
+    // Si el service worker se reinició mientras estaba en "working", reanudar tras >90s sin latido.
+    const stale = Date.now() - (Number(s.autopilotLastHeartbeat) || 0) > 90000;
+    if (!stale) return;
+    apBusy = false;
+  }
+  runAutopilotCycle(s.autopilotState === "working").catch(() => {});
 });
 
 async function apiNextTask(serverUrl, token) {
-  const res = await fetch(`${serverUrl}/api/v1/internal/cendoj/next?client=edge`, {
-    headers: authHeaders(token),
-  });
+  const res = await fetchWithTimeout(
+    `${serverUrl}/api/v1/internal/cendoj/next?client=edge`,
+    { headers: authHeaders(token) },
+    15000
+  );
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data;
 }
 
 async function apiCheckExisting(serverUrl, token, items) {
-  const res = await fetch(`${serverUrl}/api/v1/internal/cendoj/check`, {
-    method: "POST",
-    headers: authHeaders(token, { "Content-Type": "application/json" }),
-    body: JSON.stringify({ items: items || [] }),
-  });
+  const res = await fetchWithTimeout(
+    `${serverUrl}/api/v1/internal/cendoj/check`,
+    {
+      method: "POST",
+      headers: authHeaders(token, { "Content-Type": "application/json" }),
+      body: JSON.stringify({ items: items || [] }),
+    },
+    15000
+  );
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data;
@@ -151,9 +204,6 @@ async function isRealPdfBlob(blob) {
 }
 
 function findPdfLinkInHtml(htmlText, baseUrl) {
-  // 1. Real CENDOJ PDF container pattern (verified in ComputingVictor/MCP-CENDOJ):
-  //    <object data="...accessToPDF...">, <embed src="...accessToPDF...">,
-  //    <a href="...accessToPDF...">, <iframe src="...accessToPDF...">
   const patterns = [
     /<object[^>]+data\s*=\s*["']([^"']*accessToPDF[^"']*)["']/i,
     /<embed[^>]+src\s*=\s*["']([^"']*accessToPDF[^"']*)["']/i,
@@ -178,7 +228,7 @@ function findPdfLinkInHtml(htmlText, baseUrl) {
 }
 
 async function fetchRealPdfBlob(pdfUrl, allowFollowHtml = true) {
-  const pdfRes = await fetch(pdfUrl, { credentials: "include" });
+  const pdfRes = await fetchWithTimeout(pdfUrl, { credentials: "include" }, 25000);
   if (!pdfRes.ok) {
     throw new Error(`Descarga CENDOJ HTTP ${pdfRes.status}`);
   }
@@ -199,20 +249,69 @@ async function fetchRealPdfBlob(pdfUrl, allowFollowHtml = true) {
   );
 }
 
-async function apiUploadPdfUrl(serverUrl, token, pdfUrl, filename) {
-  if (!isAllowedHttpUrl(pdfUrl)) {
+// Abre cada documento en una pestaña temporal dentro de la MISMA ventana dedicada
+// de Edge (más natural, usa la sesión real del navegador y evita bloqueos JS),
+// resuelve la URL real de accessToPDF, descarga los bytes y cierra la pestaña.
+async function fetchPdfBlobViaDedicatedTab(windowId, containerUrl) {
+  if (!isAllowedHttpUrl(containerUrl)) {
     throw new Error("Enlace no válido (solo se permiten URLs http/https).");
   }
-  const blob = await fetchRealPdfBlob(pdfUrl, true);
+  let docTab = null;
+  try {
+    docTab = await chrome.tabs.create({
+      windowId,
+      url: containerUrl,
+      active: false,
+    });
+    await waitForTabComplete(docTab.id, 25000);
+    await sleep(500);
+
+    let realUrl = containerUrl;
+    try {
+      const [{ result }] = await chrome.scripting.executeScript({
+        target: { tabId: docTab.id },
+        func: () => {
+          const el = document.querySelector(
+            'object[data*="accessToPDF"], embed[src*="accessToPDF"], a[href*="accessToPDF"], iframe[src*="accessToPDF"]'
+          );
+          if (!el) return null;
+          const raw = el.getAttribute("data") || el.getAttribute("src") || el.getAttribute("href");
+          return raw ? new URL(raw, location.href).href : null;
+        },
+      });
+      if (result && isAllowedHttpUrl(result)) {
+        realUrl = result;
+      }
+    } catch {
+      // Si la pestaña ya abrió un PDF directo o no permite script, caemos a fetch directo.
+    }
+
+    return await fetchRealPdfBlob(realUrl, true);
+  } finally {
+    if (docTab && docTab.id) {
+      try {
+        await chrome.tabs.remove(docTab.id);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+async function apiUploadPdfBlob(serverUrl, token, blob, filename) {
   const safeName = (filename || "sentencia.pdf").replace(/[^\w.-]+/g, "_");
   const fd = new FormData();
   fd.append("pdf", blob, safeName.endsWith(".pdf") ? safeName : `${safeName}.pdf`);
 
-  const upRes = await fetch(`${serverUrl}/api/v1/internal/cendoj/ingest`, {
-    method: "POST",
-    headers: authHeaders(token),
-    body: fd,
-  });
+  const upRes = await fetchWithTimeout(
+    `${serverUrl}/api/v1/internal/cendoj/ingest`,
+    {
+      method: "POST",
+      headers: authHeaders(token),
+      body: fd,
+    },
+    60000
+  );
   const upData = await upRes.json().catch(() => ({}));
   if (!upRes.ok) {
     throw new Error(upData.error || `Subida HTTP ${upRes.status}`);
@@ -220,12 +319,24 @@ async function apiUploadPdfUrl(serverUrl, token, pdfUrl, filename) {
   return upData;
 }
 
+async function apiUploadPdfUrl(serverUrl, token, pdfUrl, filename) {
+  if (!isAllowedHttpUrl(pdfUrl)) {
+    throw new Error("Enlace no válido (solo se permiten URLs http/https).");
+  }
+  const blob = await fetchRealPdfBlob(pdfUrl, true);
+  return await apiUploadPdfBlob(serverUrl, token, blob, filename);
+}
+
 async function apiReportProgress(serverUrl, token, payload) {
-  await fetch(`${serverUrl}/api/v1/internal/cendoj/progress`, {
-    method: "POST",
-    headers: authHeaders(token, { "Content-Type": "application/json" }),
-    body: JSON.stringify(payload || {}),
-  }).catch(() => {});
+  await fetchWithTimeout(
+    `${serverUrl}/api/v1/internal/cendoj/progress`,
+    {
+      method: "POST",
+      headers: authHeaders(token, { "Content-Type": "application/json" }),
+      body: JSON.stringify(payload || {}),
+    },
+    15000
+  ).catch(() => {});
 }
 
 async function ensureDedicatedWindow(existingWinId, existingTabId) {
@@ -289,7 +400,7 @@ async function execInTab(tabId, fn, args = []) {
 async function pauseForCaptcha(windowId, reason) {
   // NO cerramos la ventana ni cancelamos la tarea: enfocamos la ventana
   // dedicada para que tú resuelvas la verificación y pulses «Seguir».
-  setKeepAwake(false);
+  stopKeepAliveHeartbeat();
   await setAutopilot({
     autopilotState: "paused_captcha",
     autopilotMessage: reason,
@@ -413,7 +524,7 @@ async function runAutopilotCycle(isResume = false) {
       });
     }
 
-    setKeepAwake(true);
+    startKeepAliveHeartbeat();
 
     const { windowId, tabId } = await ensureDedicatedWindow(s.autopilotWindowId, s.autopilotTabId);
     if (apStopRequested) return;
@@ -541,6 +652,55 @@ async function runAutopilotCycle(isResume = false) {
       }
       const pending = items.filter((it) => !skipSet.has(it.key));
       let lastConfirmText = "";
+      let activeUploads = [];
+
+      const launchUpload = (item, blob, idx) => {
+        const labelShort = item.ecli || item.roj || item.filename;
+        const p = (async () => {
+          try {
+            await markSafe(item.key, "uploading", "⬆ Subiendo en segundo plano…");
+            const serverRes = await apiUploadPdfBlob(s.serverUrl, s.token, blob, item.filename);
+            uploaded++;
+            const vin = Number(serverRes && serverRes.vinculos) || 0;
+            const hora = (serverRes && serverRes.confirmedAt) || "";
+            const idOk = (serverRes && (serverRes.ecli || serverRes.id)) || labelShort;
+            lastConfirmText = `✓ Confirmada ${hora}: ${idOk} (${vin} vínculos)`;
+            await markSafe(item.key, "ok", `✓ Guardada en server (${vin} vínculos)`);
+            await hudSafe({
+              title: `leyesserver · ${fecha} (pág. ${pageNum}/${totalPages})`,
+              detail: `Última confirmada: ${idOk}`,
+              done: idx + 1,
+              total: pending.length,
+              remainingText: `Faltan ${Math.max(0, pending.length - (idx + 1))} en pág. · ${Math.max(0, batchTarget - uploaded)} en tanda · ${skipSet.size} omitidas`,
+              confirmedText: lastConfirmText,
+              tone: "ok",
+            });
+            await setAutopilot({
+              autopilotUploaded: uploaded,
+              autopilotMessage: lastConfirmText,
+            });
+          } catch (err) {
+            errors++;
+            const errMsg = err?.message || String(err);
+            await markSafe(item.key, "error", `✗ ${errMsg.slice(0, 70)}`);
+            lastConfirmText = `✗ Error en ${labelShort}: ${errMsg.slice(0, 80)}`;
+            await hudSafe({
+              title: `leyesserver · ${fecha} (pág. ${pageNum}/${totalPages})`,
+              detail: `Error en: ${labelShort}`,
+              done: idx + 1,
+              total: pending.length,
+              remainingText: `Faltan ${Math.max(0, pending.length - (idx + 1))} en pág. · ${errors} error(es)`,
+              confirmedText: lastConfirmText,
+              tone: "error",
+            });
+            await setAutopilot({
+              autopilotErrors: errors,
+              autopilotMessage: lastConfirmText,
+            });
+          }
+        })();
+        activeUploads.push(p);
+      };
 
       for (let i = 0; i < pending.length; i++) {
         if (apStopRequested || uploaded >= batchTarget) break;
@@ -549,10 +709,10 @@ async function runAutopilotCycle(isResume = false) {
         const remInBatch = Math.max(0, batchTarget - uploaded);
         const labelShort = it.ecli || it.roj || it.filename;
 
-        await markSafe(it.key, "downloading", "⬇ Bajando PDF real (accessToPDF)…");
+        await markSafe(it.key, "downloading", "🗂 Abriendo pestaña y bajando PDF…");
         await hudSafe({
           title: `leyesserver · ${fecha} (pág. ${pageNum}/${totalPages})`,
-          detail: `Descargando y subiendo: ${labelShort}`,
+          detail: `Abriendo pestaña: ${labelShort}`,
           done: i,
           total: pending.length,
           remainingText: `Faltan ${remOnPage} en esta pág. · ${remInBatch} en tanda · ${skipSet.size} omitidas`,
@@ -566,31 +726,14 @@ async function runAutopilotCycle(isResume = false) {
           autopilotErrors: errors,
           autopilotFound: found,
           autopilotPage: pageNum,
-          autopilotMessage: `${fecha} pág. ${pageNum}/${totalPages}: ${i + 1}/${pending.length} (faltan ${remOnPage} en pág. · ${remInBatch} en tanda)…`,
+          autopilotLastHeartbeat: Date.now(),
+          autopilotMessage: `${fecha} pág. ${pageNum}/${totalPages}: ${i + 1}/${pending.length} (abriendo pestaña · ${remOnPage} rest.)…`,
         });
 
         try {
-          await markSafe(it.key, "uploading", "⬆ Subiendo y esperando confirmación…");
-          const serverRes = await apiUploadPdfUrl(s.serverUrl, s.token, it.url, it.filename);
-          uploaded++;
-          const vin = Number(serverRes && serverRes.vinculos) || 0;
-          const hora = (serverRes && serverRes.confirmedAt) || "";
-          const idOk = (serverRes && (serverRes.ecli || serverRes.id)) || labelShort;
-          lastConfirmText = `✓ Confirmada ${hora}: ${idOk} (${vin} vínculos)`;
-          await markSafe(it.key, "ok", `✓ Guardada en server (${vin} vínculos)`);
-          await hudSafe({
-            title: `leyesserver · ${fecha} (pág. ${pageNum}/${totalPages})`,
-            detail: `Última completada: ${idOk}`,
-            done: i + 1,
-            total: pending.length,
-            remainingText: `Faltan ${pending.length - (i + 1)} en pág. · ${Math.max(0, batchTarget - uploaded)} en tanda · ${skipSet.size} omitidas`,
-            confirmedText: lastConfirmText,
-            tone: "ok",
-          });
-          await setAutopilot({
-            autopilotUploaded: uploaded,
-            autopilotMessage: lastConfirmText,
-          });
+          const blob = await fetchPdfBlobViaDedicatedTab(windowId, it.url);
+          // Disparamos la subida al servidor en paralelo mientras pasamos a la siguiente pestaña
+          launchUpload(it, blob, i);
         } catch (err) {
           errors++;
           const errMsg = err?.message || String(err);
@@ -598,10 +741,10 @@ async function runAutopilotCycle(isResume = false) {
           lastConfirmText = `✗ Error en ${labelShort}: ${errMsg.slice(0, 80)}`;
           await hudSafe({
             title: `leyesserver · ${fecha} (pág. ${pageNum}/${totalPages})`,
-            detail: `Error en: ${labelShort}`,
+            detail: `Error abriendo: ${labelShort}`,
             done: i + 1,
             total: pending.length,
-            remainingText: `Faltan ${pending.length - (i + 1)} en pág. · ${errors} error(es)`,
+            remainingText: `Faltan ${Math.max(0, pending.length - (i + 1))} en pág. · ${errors} error(es)`,
             confirmedText: lastConfirmText,
             tone: "error",
           });
@@ -610,9 +753,20 @@ async function runAutopilotCycle(isResume = false) {
             autopilotMessage: lastConfirmText,
           });
         }
+
+        // Evita acumular más de 2 subidas simultáneas
+        if (activeUploads.length >= 2) {
+          await Promise.allSettled(activeUploads.splice(0, 1));
+        }
+
         if (i < pending.length - 1 && !apStopRequested && uploaded < batchTarget) {
           await sleepRandom(delayMin, delayMax);
         }
+      }
+
+      // Esperar a que terminen las subidas en vuelo de esta página antes de pasar de página
+      if (activeUploads.length > 0) {
+        await Promise.allSettled(activeUploads);
       }
 
       await apiReportProgress(s.serverUrl, s.token, {
@@ -624,7 +778,7 @@ async function runAutopilotCycle(isResume = false) {
       });
 
       if (uploaded >= batchTarget) {
-        setKeepAwake(false);
+        stopKeepAliveHeartbeat();
         await setAutopilot({
           autopilotState: "paused_limit",
           autopilotUploaded: uploaded,
@@ -693,7 +847,7 @@ async function runAutopilotCycle(isResume = false) {
     apBusy = false;
     const after = await getSession();
     if (after.autopilotState !== "working") {
-      setKeepAwake(false);
+      stopKeepAliveHeartbeat();
     }
   }
 }
@@ -745,7 +899,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       if (msg.type === "AUTOPILOT_STOP") {
         apStopRequested = true;
         chrome.alarms.clear(ALARM_NAME);
-        setKeepAwake(false);
+        stopKeepAliveHeartbeat();
         await setAutopilot({
           autopilotEnabled: false,
           autopilotState: "off",
@@ -779,7 +933,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       if (msg.type === "UNPAIR") {
         apStopRequested = true;
         chrome.alarms.clear(ALARM_NAME);
-        setKeepAwake(false);
+        stopKeepAliveHeartbeat();
         const { serverUrl, token } = await getSession();
         if (serverUrl && token) {
           await fetch(`${serverUrl}/api/v1/internal/cendoj/pair/revoke`, {
