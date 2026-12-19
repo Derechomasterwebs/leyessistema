@@ -54,6 +54,7 @@
       <input type="checkbox" id="chk-hide-derogados"> Ocultar derogados
     </label>
     <button type="button" id="btn-toggle-fav" class="nav-pill" data-id-boe="{{.Norma.IDBOE}}" data-titulo="{{.Norma.Titulo}}" data-fecha-act="{{.Norma.FechaActualizacionBOE}}">☆ Guardar offline</button>
+    <button type="button" id="btn-push-law" class="nav-pill btn-push-law" data-id-boe="{{.Norma.IDBOE}}" data-titulo="{{.Norma.Titulo}}" title="Recibir notificación cuando cambie esta ley" hidden>🔔 Seguir</button>
     {{if not .EsCompleta}}
       <a href="/l/{{.Norma.IDBOE}}/completa{{if .CaseDate}}?fecha={{.CaseDate}}{{end}}" class="nav-pill">Ver toda la ley deslizable</a>
     {{else}}

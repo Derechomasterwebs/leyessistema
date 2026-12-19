@@ -863,3 +863,178 @@ mark { background: var(--highlight); color: inherit; padding: 0 2px; border-radi
     background: #f1f5f9;
   }
 }
+
+/* Utilidades y mejoras de barra superior / móvil / toast de app / push */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.date-wrap {
+  display: inline-flex;
+  align-items: center;
+}
+
+.date-input {
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-alt);
+  color: var(--text);
+  font-size: 0.82rem;
+  font-family: var(--font-sans);
+}
+
+.nav-pill {
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.btn-push-law.active {
+  background: var(--success-soft);
+  color: var(--success);
+  border-color: var(--success);
+}
+
+#btn-scroll-top {
+  position: fixed;
+  right: 16px;
+  bottom: 52px;
+  z-index: 50;
+  width: 38px;
+  height: 38px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 4px 12px rgba(0,0,0,0.16);
+  cursor: pointer;
+  font-weight: 700;
+  display: none;
+  align-items: center;
+  justify-content: center;
+}
+#btn-scroll-top.visible {
+  display: inline-flex;
+}
+
+/* Aviso flotante auto-ocultable para instalar la app */
+.install-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 20px;
+  transform: translateX(-50%) translateY(16px);
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.18);
+  opacity: 0;
+  transition: opacity 0.35s ease, transform 0.35s ease;
+  max-width: calc(100vw - 24px);
+}
+.install-toast.show {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+.install-toast-text {
+  font-size: 0.86rem;
+}
+.install-toast-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Ajustes móviles pulidos */
+@media (max-width: 1024px) {
+  .brand-sub {
+    display: none;
+  }
+}
+
+@media (max-width: 768px) {
+  #topbar {
+    height: auto;
+    min-height: var(--topbar-h);
+    flex-wrap: wrap;
+    padding: 8px 10px;
+    gap: 8px;
+  }
+  .topbar-left {
+    order: 1;
+    gap: 6px;
+  }
+  .topbar-right {
+    order: 2;
+    margin-left: auto;
+    gap: 6px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .topbar-center {
+    order: 3;
+    flex: 1 1 100%;
+    max-width: none;
+    width: 100%;
+  }
+  #global-search {
+    font-size: 16px;
+    padding: 9px 12px;
+  }
+  .kbd-hint {
+    display: none;
+  }
+  .date-input {
+    font-size: 14px;
+    max-width: 132px;
+    padding: 5px 6px;
+  }
+  .nav-pill {
+    padding: 5px 9px;
+    font-size: 0.8rem;
+  }
+  .icon-btn {
+    padding: 5px 9px;
+  }
+  #sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    height: 100dvh;
+    width: min(86vw, 320px);
+    z-index: 80;
+    box-shadow: 0 0 32px rgba(0, 0, 0, 0.28);
+  }
+  #ui-backdrop.active {
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.45);
+    z-index: 70;
+  }
+  .norma-toolbar {
+    gap: 6px;
+  }
+  .norma-toolbar .filter-input {
+    width: 100%;
+    font-size: 16px;
+  }
+  .install-toast {
+    bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+    width: calc(100vw - 24px);
+    justify-content: space-between;
+  }
+}
+

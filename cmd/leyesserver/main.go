@@ -21,6 +21,7 @@ import (
 	"github.com/Derechomasterwebs/leyessistema/internal/cronicas"
 	"github.com/Derechomasterwebs/leyessistema/internal/db"
 	"github.com/Derechomasterwebs/leyessistema/internal/pdf"
+	"github.com/Derechomasterwebs/leyessistema/internal/push"
 	"github.com/Derechomasterwebs/leyessistema/internal/remisiones"
 	"github.com/Derechomasterwebs/leyessistema/internal/search"
 	syncpkg "github.com/Derechomasterwebs/leyessistema/internal/sync"
@@ -122,8 +123,12 @@ func cmdServe(args []string) {
 	aliasSvc := aliasia.NewService(database, cfg)
 	cronSvc := cronicas.NewService(database, cfg)
 	pdfSvc := pdf.NewService(cfg.WeasyPrintBin, cfg.PDFCacheDir)
+	pushSvc := push.NewService(database, cfg.SiteURL)
+	syncEng.SetOnLawUpdated(func(ctx context.Context, idBoe string) {
+		_ = pushSvc.NotifyLaw(ctx, idBoe)
+	})
 
-	srv, err := web.NewServer(cfg, Version, database, authStore, searchSvc, syncEng, remSvc, aliasSvc, cronSvc, pdfSvc)
+	srv, err := web.NewServer(cfg, Version, database, authStore, searchSvc, syncEng, remSvc, aliasSvc, cronSvc, pdfSvc, pushSvc)
 	if err != nil {
 		log.Fatalf("error iniciando servidor web: %v", err)
 	}

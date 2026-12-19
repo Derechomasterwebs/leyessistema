@@ -18,10 +18,11 @@ import (
 // Engine orchestrates delta-first BOE catalog radar, concurrent downloads,
 // metadata auditing, garbage collection and novedades generation.
 type Engine struct {
-	db     *db.DB
-	client *boe.Client
-	cfg    config.Config
-	runMu  sync.Mutex
+	db           *db.DB
+	client       *boe.Client
+	cfg          config.Config
+	runMu        sync.Mutex
+	onLawUpdated func(ctx context.Context, idBoe string)
 }
 
 func NewEngine(database *db.DB, client *boe.Client, cfg config.Config) *Engine {
@@ -31,6 +32,11 @@ func NewEngine(database *db.DB, client *boe.Client, cfg config.Config) *Engine {
 // UpdateConfig updates runtime BOE sync settings without restarting.
 func (e *Engine) UpdateConfig(cfg config.Config) {
 	e.cfg = cfg
+}
+
+// SetOnLawUpdated registers a callback invoked when an existing norm receives modifications.
+func (e *Engine) SetOnLawUpdated(fn func(ctx context.Context, idBoe string)) {
+	e.onLawUpdated = fn
 }
 
 // SyncResult summarizes a sync execution.
@@ -632,6 +638,9 @@ func (e *Engine) processOneNorma(ctx context.Context, meta boe.CatalogItem, now 
 		}
 		return nil
 	})
+	if err == nil && len(prevHashes) > 0 && modificados > 0 && e.onLawUpdated != nil {
+		go e.onLawUpdated(context.Background(), meta.IDBOE)
+	}
 	return false, err
 }
 

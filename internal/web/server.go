@@ -25,6 +25,7 @@ import (
 	"github.com/Derechomasterwebs/leyessistema/internal/cronicas"
 	"github.com/Derechomasterwebs/leyessistema/internal/db"
 	"github.com/Derechomasterwebs/leyessistema/internal/pdf"
+	"github.com/Derechomasterwebs/leyessistema/internal/push"
 	"github.com/Derechomasterwebs/leyessistema/internal/remisiones"
 	"github.com/Derechomasterwebs/leyessistema/internal/search"
 	syncpkg "github.com/Derechomasterwebs/leyessistema/internal/sync"
@@ -49,6 +50,7 @@ type Server struct {
 	aliasIA    *aliasia.Service
 	cronicas   *cronicas.Service
 	pdf        *pdf.Service
+	push       *push.Service
 
 	templates map[string]*template.Template
 	staticFS  http.Handler
@@ -69,6 +71,7 @@ func NewServer(
 	aliasSvc *aliasia.Service,
 	cronSvc *cronicas.Service,
 	pdfSvc *pdf.Service,
+	pushSvc *push.Service,
 ) (*Server, error) {
 	subStatic, err := fs.Sub(assets.FS, "static")
 	if err != nil {
@@ -99,6 +102,7 @@ func NewServer(
 		aliasIA:       aliasSvc,
 		cronicas:      cronSvc,
 		pdf:           pdfSvc,
+		push:          pushSvc,
 		templates:     tmpls,
 		staticFS:      http.StripPrefix("/static/", http.FileServer(http.FS(subStatic))),
 		loginAttempts: map[string][]time.Time{},
@@ -129,6 +133,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/search", s.handleAPISearch)
 	mux.HandleFunc("GET /api/v1/normas/", s.handleAPINormasDispatch)
 	mux.HandleFunc("GET /api/v1/jurisprudencia/{id}/html", s.handleAPIJurisHTML)
+	mux.HandleFunc("GET /api/v1/push/vapid-key", s.handlePushVAPIDKey)
+	mux.HandleFunc("GET /api/v1/push/status", s.handlePushStatus)
+	mux.HandleFunc("POST /api/v1/push/subscribe", s.handlePushSubscribe)
+	mux.HandleFunc("POST /api/v1/push/unsubscribe", s.handlePushUnsubscribe)
 	mux.HandleFunc("GET /leyes/", s.handleLegacyMarkdown)
 
 	// Admin (ephemeral CLI token auth)

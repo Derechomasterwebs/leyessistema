@@ -13,6 +13,7 @@
 
 {{if .Items}}
   {{range .Items}}
+  {{$idBoe := .IDBOE}}
   <article class="articulo-card">
     <div class="norma-meta-tags">
       <span class="tag">{{.FechaHuman}}</span>
@@ -24,7 +25,7 @@
     {{if .Cambios}}
     <ul style="font-size:0.86rem;color:var(--text-muted);margin:8px 0 0;">
       {{range .Cambios}}
-      <li><a href="/l/{{$.IDBOE}}/title1#art={{.NumArt}}">{{.Titulo}}</a>{{if .Nota}}: {{.Nota}}{{end}}</li>
+      <li><a href="/l/{{$idBoe}}/title1#art={{.NumArt}}">{{.Titulo}}</a>{{if .Nota}}: {{.Nota}}{{end}}</li>
       {{end}}
     </ul>
     {{end}}

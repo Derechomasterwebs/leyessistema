@@ -97,3 +97,45 @@ self.addEventListener("message", (ev) => {
     );
   }
 });
+
+self.addEventListener("push", (ev) => {
+  ev.waitUntil((async () => {
+    let title = "Actualización legislativa (BOE)";
+    let body = "Una ley que sigues ha sido actualizada.";
+    let url = "/novedades";
+    try {
+      const resp = await fetch("/api/v1/novedades.json");
+      if (resp.ok) {
+        const data = await resp.json();
+        const latest = (data.items || [])[0];
+        if (latest) {
+          title = `Actualización: ${latest.idBoe || "BOE"}`;
+          body = latest.titulo || body;
+          url = latest.idBoe ? `/l/${encodeURIComponent(latest.idBoe)}/title1` : url;
+        }
+      }
+    } catch {}
+    await self.registration.showNotification(title, {
+      body,
+      icon: "/static/icons/android/launchericon-192x192.png",
+      badge: "/static/icons/android/launchericon-192x192.png",
+      data: { url },
+    });
+  })());
+});
+
+self.addEventListener("notificationclick", (ev) => {
+  ev.notification.close();
+  const target = (ev.notification.data && ev.notification.data.url) || "/novedades";
+  ev.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
+      for (const c of clients) {
+        if ("focus" in c) {
+          c.navigate(target).catch(() => {});
+          return c.focus();
+        }
+      }
+      return self.clients.openWindow(target);
+    })
+  );
+});

@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>{{.Title}}</title>
   <meta name="description" content="{{.Description}}">
   <meta name="robots" content="{{if .NoIndex}}noindex, follow{{else}}index, follow{{end}}">
@@ -21,21 +21,20 @@
   <header id="topbar">
     <div class="topbar-left">
       <button type="button" id="btn-toggle-sidebar" class="icon-btn" aria-label="Mostrar u ocultar menú">☰</button>
-      <a href="/" class="brand"><strong>LEX</strong> <span class="brand-sub">Legislación Consolidada</span></a>
+      <a href="/" class="brand"><span class="brand-badge">LEX</span><span class="brand-sub">Legislación Consolidada</span></a>
     </div>
-    <form id="global-search-form" action="/buscar" method="get" class="search-wrap" role="search">
+    <form id="global-search-form" action="/buscar" method="get" class="topbar-center search-box" role="search">
       <input type="search" id="global-search" name="q" value="{{.SearchQuery}}" placeholder="Buscar ley, sigla (cc, lpac, lgt) o término..." autocomplete="off">
-      <kbd class="search-kbd">/</kbd>
+      <kbd class="kbd-hint">/</kbd>
     </form>
     <div class="topbar-right">
       <label class="date-wrap" title="Máquina del Tiempo: fecha del caso">
         <span class="sr-only">Fecha del caso</span>
-        <input type="date" id="case-date-input" value="{{.CaseDate}}" aria-label="Fecha del caso">
+        <input type="date" id="case-date-input" class="date-input" value="{{.CaseDate}}" aria-label="Fecha del caso">
       </label>
       <button type="button" id="btn-clear-date" class="icon-btn" {{if not .CaseDate}}hidden{{end}} title="Volver a fecha actual">✕</button>
       <a href="/tablon" class="nav-pill">Tablón</a>
       <a href="/novedades" class="nav-pill">Novedades{{if gt .NovedadesCount 0}} <span class="badge">{{.NovedadesCount}}</span>{{end}}</a>
-      <button type="button" id="btn-install-app" class="nav-pill" hidden>⬇ App</button>
       <button type="button" id="btn-theme" class="icon-btn" aria-label="Cambiar tema claro u oscuro">◐</button>
     </div>
   </header>
@@ -67,6 +66,14 @@
       </footer>
     </main>
     <aside id="drawer" hidden aria-label="Panel de concordancias"></aside>
+  </div>
+
+  <div id="install-app-toast" class="install-toast" hidden role="status" aria-live="polite">
+    <span class="install-toast-text">¿Instalar <strong>Código Jurídico</strong> como app?</span>
+    <div class="install-toast-actions">
+      <button type="button" id="btn-install-toast-ok" class="nav-pill active">Instalar</button>
+      <button type="button" id="btn-install-toast-close" class="icon-btn" aria-label="Cerrar">✕</button>
+    </div>
   </div>
 
   <button type="button" id="btn-scroll-top" aria-label="Volver arriba" title="Volver arriba">↑</button>

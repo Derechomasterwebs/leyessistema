@@ -208,11 +208,11 @@ func IsExcludedRango(rango string) bool {
 	return false
 }
 
-// FormatDateISO normalizes YYYYMMDD or YYYY-MM-DD to YYYY-MM-DD.
+// FormatDateISO normalizes YYYYMMDD, YYYYMMDDTHHMMSSZ or YYYY-MM-DD to YYYY-MM-DD.
 func FormatDateISO(raw string) string {
 	v := strings.TrimSpace(raw)
-	if len(v) == 8 && isAllDigits(v) {
-		return v[:4] + "-" + v[4:6] + "-" + v[6:]
+	if len(v) >= 8 && isAllDigits(v[:8]) {
+		return v[:4] + "-" + v[4:6] + "-" + v[6:8]
 	}
 	if len(v) >= 10 && v[4] == '-' && v[7] == '-' {
 		return v[:10]
