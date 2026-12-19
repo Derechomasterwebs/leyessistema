@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -154,7 +155,7 @@ func (s *Server) handleAdminCendojAction(w http.ResponseWriter, r *http.Request)
 	var msg string
 	switch action {
 	case "run":
-		_, msg = s.cendoj.TriggerWorker(ctx, time.Now())
+		_, msg = s.cendoj.TriggerWorker(context.Background(), time.Now())
 	case "pause":
 		_ = s.cendoj.SetPaused(ctx, true, "pausado manualmente desde /admin")
 		msg = "Crawler CENDOJ pausado."

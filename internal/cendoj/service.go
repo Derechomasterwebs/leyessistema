@@ -578,7 +578,7 @@ func (s *Service) TriggerWorker(ctx context.Context, now time.Time) (bool, strin
 			}
 		}()
 
-		cmdCtx, cancel := context.WithTimeout(ctx, 90*time.Minute)
+		cmdCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Minute)
 		defer cancel()
 
 		cmd := exec.CommandContext(cmdCtx, parts[0], parts[1:]...)
