@@ -119,15 +119,115 @@ jobs:
           cat > apt_site/index.html <<EOF
           <!DOCTYPE html>
           <html lang="es">
-          <head><meta charset="utf-8"><title>Repositorio APT — leyesserver</title></head>
-          <body style="font-family:system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 16px;line-height:1.5;">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>Repositorio APT — leyesserver</title>
+            <style>
+              :root { color-scheme: light dark; --bg: #f8fafc; --card: #ffffff; --text: #0f172a; --muted: #475569; --border: #e2e8f0; --accent: #1d4ed8; --code-bg: #0f172a; --code-fg: #f8fafc; }
+              @media (prefers-color-scheme: dark) {
+                :root { --bg: #0b1120; --card: #111827; --text: #f1f5f9; --muted: #94a3b8; --border: #1e293b; --accent: #60a5fa; --code-bg: #020617; --code-fg: #e2e8f0; }
+              }
+              body { font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); max-width: 860px; margin: 0 auto; padding: 32px 16px 60px; line-height: 1.55; }
+              h1 { margin: 0 0 6px; font-size: 1.9rem; }
+              h2 { margin: 28px 0 10px; font-size: 1.2rem; border-bottom: 1px solid var(--border); padding-bottom: 6px; }
+              p, li { color: var(--text); }
+              .muted { color: var(--muted); font-size: 0.92rem; }
+              .badges { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 20px; }
+              .badge { background: var(--card); border: 1px solid var(--border); border-radius: 999px; padding: 3px 11px; font-size: 0.8rem; font-weight: 600; }
+              .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; margin: 12px 0; }
+              pre { background: var(--code-bg); color: var(--code-fg); padding: 14px; border-radius: 8px; overflow-x: auto; font-size: 0.84rem; line-height: 1.45; margin: 8px 0; }
+              code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+              p code, li code, td code { background: var(--border); padding: 1px 5px; border-radius: 4px; font-size: 0.86em; }
+              table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+              th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+              a { color: var(--accent); }
+            </style>
+          </head>
+          <body>
             <h1>Repositorio APT oficial de <code>leyesserver</code></h1>
-            <p>Última versión publicada: <strong>${{ steps.meta.outputs.version }}</strong> (<code>amd64</code>, <code>arm64</code>)</p>
-            <pre style="background:#0f172a;color:#f8fafc;padding:14px;border-radius:8px;overflow-x:auto;">curl -fsSL https://derechomasterwebs.github.io/leyessistema/key.gpg | sudo gpg --dearmor -o /usr/share/keyrings/leyesserver.gpg
+            <p class="muted">Servidor autoalojado de Legislación Española Consolidada (BOE) — Go + SQLite FTS5 + compresión zlib.</p>
+            <div class="badges">
+              <span class="badge">Versión: ${{ steps.meta.outputs.version }}</span>
+              <span class="badge">Arquitecturas: amd64 · arm64 (aarch64)</span>
+              <span class="badge">Debian / Ubuntu</span>
+              <span class="badge">systemd endurecido</span>
+            </div>
+
+            <h2>1. Instalación rápida (amd64 y arm64)</h2>
+            <p>APT detecta automáticamente si tu máquina es <code>amd64</code> (x86_64) o <code>arm64</code> (Raspberry Pi 64-bit, Oracle Ampere, Graviton, etc.).</p>
+            <pre>curl -fsSL https://derechomasterwebs.github.io/leyessistema/key.gpg | sudo gpg --dearmor -o /usr/share/keyrings/leyesserver.gpg
           echo "deb [${SIGNED_LINE}] https://derechomasterwebs.github.io/leyessistema stable main" | sudo tee /etc/apt/sources.list.d/leyesserver.list
-          sudo apt update &amp;&amp; sudo apt install leyesserver
-          sudo leyesserver access</pre>
-            <p>Configuración: <code>/etc/leyesserver/leyesserver.env</code> · Datos: <code>/var/lib/leyesserver/leyes.db</code></p>
+          sudo apt update &amp;&amp; sudo apt install leyesserver</pre>
+            <p class="muted">Dependencias: <code>ca-certificates</code> y <code>poppler-utils</code> (automáticas). Recomendada: <code>weasyprint</code> para generar PDFs editoriales en servidor (si no está instalada, usa vista imprimible).</p>
+
+            <h2>2. Actualizar o desinstalar</h2>
+            <pre># Actualizar (conserva /etc/leyesserver/leyesserver.env y /var/lib/leyesserver/)
+          sudo apt update &amp;&amp; sudo apt upgrade leyesserver
+
+          # Desinstalar (mantiene tus datos en /var/lib/leyesserver/)
+          sudo apt remove leyesserver</pre>
+
+            <h2>3. Servicio <code>systemd</code> y logs</h2>
+            <pre>sudo systemctl status leyesserver
+          sudo systemctl restart leyesserver
+          sudo journalctl -u leyesserver -f</pre>
+
+            <h2>4. Acceso al panel <code>/admin</code> (tokens temporales)</h2>
+            <p>No hay contraseñas fijas. Genera un token efímero (72 h por defecto) desde terminal y úsalo en <code>/admin/login</code>:</p>
+            <pre>sudo leyesserver access                         # token de 72h
+          sudo leyesserver access --ttl 24h --label pc    # token personalizado
+          sudo leyesserver access list                    # ver tokens activos
+          sudo leyesserver access revoke &lt;id|all&gt;         # revocar uno o todos</pre>
+
+            <h2>5. Comandos CLI habituales</h2>
+            <div class="card">
+              <table>
+                <thead><tr><th>Comando</th><th>Qué hace</th></tr></thead>
+                <tbody>
+                  <tr><td><code>sudo leyesserver sync --limit 100</code></td><td>Ejecuta radar <em>delta-first</em> + descarga concurrente de hasta 100 normas del BOE.</td></tr>
+                  <tr><td><code>sudo leyesserver sync --full</code></td><td>Vacía toda la cola inicial contra la API del BOE (reanudable si se reinicia).</td></tr>
+                  <tr><td><code>sudo leyesserver audit --limit 300</code></td><td>Audita metadatos faltantes (vigencia, derogación y anulación).</td></tr>
+                  <tr><td><code>sudo leyesserver remisiones --limit 100</code></td><td>Actualiza el grafo bidireccional de concordancias entre normas y artículos.</td></tr>
+                  <tr><td><code>sudo leyesserver gc</code></td><td>Purga normas excluidas o derogadas &gt; 5 años y compacta páginas libres.</td></tr>
+                  <tr><td><code>sudo leyesserver alias-ia [--force]</code></td><td>Enriquece siglas jurídicas con Groq (máx. 1 vez/24h si hay <code>GROQ_API_KEY</code>).</td></tr>
+                  <tr><td><code>sudo leyesserver cronicas &lt;pdf|dir&gt;</code></td><td>Procesa Crónicas TS (también subibles en <code>/admin</code>; añade <code>--completar-ia</code> para reintentar huérfanas).</td></tr>
+                  <tr><td><code>sudo leyesserver sentencias &lt;pdf|carpeta&gt;</code></td><td>Indexa sentencias del Poder Judicial en FTS5 con página propia y enlaces en artículos (borra el PDF original tras extraer el texto; usa <code>--keep</code> para conservarlo).</td></tr>
+                  <tr><td><code>sudo leyesserver backup /ruta/leyes.db</code></td><td>Crea una copia consistente en caliente de SQLite (<code>VACUUM INTO</code>).</td></tr>
+                  <tr><td><code>leyesserver version</code></td><td>Muestra versión y commit instalados.</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <h2>6. Rutas y variables clave</h2>
+            <ul>
+              <li><strong>Configuración (<code>conffile</code>):</strong> <code>/etc/leyesserver/leyesserver.env</code></li>
+              <li><strong>Base de datos SQLite (WAL + FTS5 + zlib):</strong> <code>/var/lib/leyesserver/leyes.db</code></li>
+              <li><strong>Caché de PDFs (máx. 200 MiB / 14 días):</strong> <code>/var/lib/leyesserver/cache/pdf/</code></li>
+              <li><strong>Subidas temporales (se borran tras procesar):</strong> <code>/var/lib/leyesserver/uploads/</code></li>
+            </ul>
+            <pre># Variables principales en /etc/leyesserver/leyesserver.env
+          LISTEN_ADDR=:8080
+          SITE_URL=https://bcloud.es.eu.org
+          ENABLE_SCHEDULER=true
+          SYNC_INTERVAL=6h
+          BOE_RPS=4
+          BOE_WORKERS=4
+          ADMIN_TOKEN_TTL=72h
+          GROQ_API_KEY=</pre>
+            <p class="muted">Después de editar <code>leyesserver.env</code>, aplica cambios con <code>sudo systemctl restart leyesserver</code>.</p>
+
+            <h2>7. Proxy inverso y endpoints útiles</h2>
+            <p>Apunta tu Nginx, Caddy o Cloudflare Tunnel a <code>http://127.0.0.1:8080</code>.</p>
+            <ul>
+              <li><code>/health</code> — estado del servicio y total de normas</li>
+              <li><code>/openapi.json</code> · <code>/llms.txt</code> · <code>/sitemap.xml</code> — API, agentes IA y SEO</li>
+              <li><code>/buscar?q=...</code> · <code>/l/{idBoe}/title1</code> · <code>/l/{idBoe}/pdf</code> · <code>/sentencias/{id}</code></li>
+            </ul>
+
+            <p class="muted" style="margin-top:32px;border-top:1px solid var(--border);padding-top:12px;">
+              Código fuente y releases: <a href="https://github.com/Derechomasterwebs/leyessistema">github.com/Derechomasterwebs/leyessistema</a>
+            </p>
           </body>
           </html>
           EOF
