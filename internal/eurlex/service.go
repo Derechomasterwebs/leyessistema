@@ -95,7 +95,8 @@ type sparqlResponse struct {
 	} `json:"results"`
 }
 
-// Discover queries CELLAR SPARQL for recent EU Sector 3 legislation (in Spanish).
+// Discover queries CELLAR SPARQL for recent EU Sector 3 Regulations and Directives
+// strictly in Spanish (SPA).
 func (s *Service) Discover(ctx context.Context, limit int) ([]ActMeta, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 25
@@ -107,7 +108,8 @@ SELECT DISTINCT ?celex ?title ?date WHERE {
   ?expr cdm:expression_belongs_to_work ?work .
   ?expr cdm:expression_uses_language <http://publications.europa.eu/resource/authority/language/SPA> .
   ?expr cdm:expression_title ?title .
-  FILTER(REGEX(STR(?celex), "^3[0-9]{4}[RLD][0-9]+$"))
+  FILTER(REGEX(STR(?celex), "^3[0-9]{4}[RL][0-9]+$"))
+  FILTER(LANG(?title) = "es" || LANG(?title) = "")
 }
 ORDER BY DESC(?date)
 LIMIT %d`, limit)
@@ -163,7 +165,8 @@ LIMIT %d`, limit)
 	return out, nil
 }
 
-// FetchHTML downloads the Spanish XHTML/HTML text of an EU act via CELLAR content negotiation.
+// FetchHTML downloads the Spanish XHTML/HTML text of an EU act via CELLAR content
+// negotiation. Refuses non-Spanish fallback responses.
 func (s *Service) FetchHTML(ctx context.Context, celex string) (string, error) {
 	endpoint := s.resourceBase + url.PathEscape(strings.ToUpper(strings.TrimSpace(celex)))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
@@ -171,7 +174,7 @@ func (s *Service) FetchHTML(ctx context.Context, celex string) (string, error) {
 		return "", err
 	}
 	req.Header.Set("Accept", "application/xhtml+xml, text/html;q=0.9")
-	req.Header.Set("Accept-Language", "spa, es;q=0.9, eng;q=0.4")
+	req.Header.Set("Accept-Language", "spa, es;q=0.9")
 	req.Header.Set("User-Agent", "leyesserver/2.1 (+https://github.com/Derechomasterwebs/leyessistema)")
 
 	resp, err := s.httpClient.Do(req)
@@ -181,6 +184,11 @@ func (s *Service) FetchHTML(ctx context.Context, celex string) (string, error) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("CELLAR %s HTTP %d", celex, resp.StatusCode)
+	}
+	if cl := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Language"))); cl != "" {
+		if !strings.Contains(cl, "es") && !strings.Contains(cl, "spa") {
+			return "", fmt.Errorf("CELLAR %s solo disponible en idioma no español (%s)", celex, cl)
+		}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {

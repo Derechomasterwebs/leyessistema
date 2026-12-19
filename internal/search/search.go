@@ -527,12 +527,35 @@ func buildFTSQuery(words []string) string {
 	return strings.Join(parts, " AND ")
 }
 
+func normPlain(s string) string {
+	r := strings.NewReplacer(
+		"á", "a", "é", "e", "í", "i", "ó", "o", "ú", "u", "ü", "u", "ñ", "n",
+		"à", "a", "è", "e", "ì", "i", "ò", "o", "ù", "u",
+	)
+	return r.Replace(strings.ToLower(strings.TrimSpace(s)))
+}
+
+// MatchAmbito reports whether a norm's ambito matches the requested filter,
+// supporting "autonomico:<ccaa>" to include Estatal + Europeo + that CCAA.
+func MatchAmbito(ambito, filter string) bool {
+	return matchAmbito(ambito, filter)
+}
+
 func matchAmbito(ambito, filter string) bool {
 	if filter == "" || filter == "all" {
 		return true
 	}
-	a := strings.ToLower(ambito)
-	switch filter {
+	a := normPlain(ambito)
+	f := normPlain(filter)
+	if strings.HasPrefix(f, "autonomico:") {
+		ccaa := strings.TrimSpace(strings.TrimPrefix(f, "autonomico:"))
+		if ccaa == "" {
+			return strings.Contains(a, "auton")
+		}
+		// What applies in a CCAA: statewide (Estatal) + EU (Europeo) + that CCAA's own norms.
+		return strings.Contains(a, "estatal") || strings.Contains(a, "europ") || strings.Contains(a, ccaa)
+	}
+	switch f {
 	case "estatal":
 		return strings.Contains(a, "estatal")
 	case "autonomico":

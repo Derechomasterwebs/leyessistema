@@ -166,18 +166,41 @@
       btnClearDate.onclick = () => updateURLDateParam("");
     }
 
-    // Scope (ámbito de aplicación) selector next to time machine
+    // Scope (ámbito de aplicación) & CCAA selectors next to time machine
     const ambitoSelect = document.getElementById("ambito-select");
+    const ccaaWrap = document.getElementById("ccaa-wrap");
+    const ccaaSelect = document.getElementById("ccaa-select");
     if (ambitoSelect) {
       ambitoSelect.addEventListener("change", () => {
         const val = ambitoSelect.value || "all";
         const url = new URL(window.location.href);
         if (val === "all") {
           url.searchParams.delete("ambito");
+          url.searchParams.delete("ccaa");
         } else {
           url.searchParams.set("ambito", val);
+          if (val !== "autonomico") {
+            url.searchParams.delete("ccaa");
+          }
         }
+        if (ccaaWrap) ccaaWrap.hidden = val !== "autonomico";
         // If user is reading a single law, jump to home/search filtered by that scope
+        if (url.pathname.startsWith("/l/")) {
+          url.pathname = "/";
+        }
+        window.location.href = url.toString();
+      });
+    }
+    if (ccaaSelect) {
+      ccaaSelect.addEventListener("change", () => {
+        const val = (ccaaSelect.value || "").trim();
+        const url = new URL(window.location.href);
+        url.searchParams.set("ambito", "autonomico");
+        if (val) {
+          url.searchParams.set("ccaa", val);
+        } else {
+          url.searchParams.delete("ccaa");
+        }
         if (url.pathname.startsWith("/l/")) {
           url.pathname = "/";
         }

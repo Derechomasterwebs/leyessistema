@@ -185,6 +185,10 @@ func (s *Server) handleAPITablon(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAPISearch(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	ambito := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("ambito")))
+	ccaa := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("ccaa")))
+	if ambito == "autonomico" && ccaa != "" {
+		ambito = "autonomico:" + ccaa
+	}
 	fecha := sanitizeDate(r.URL.Query().Get("fecha"))
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	res, err := s.search.Global(r.Context(), q, ambito, fecha, limit)

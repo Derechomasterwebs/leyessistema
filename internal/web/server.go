@@ -34,7 +34,7 @@ import (
 )
 
 var (
-	rxBOEID     = regexp.MustCompile(`(?i)^BOE-[A-Z]-\d{4}-\d+$`)
+	rxBOEID     = regexp.MustCompile(`(?i)^(BOE-[A-Z]-\d{4}-\d+|CELEX-3\d{4}[RL]\d+)$`)
 	rxSafeDate  = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 	rxSafeBlock = regexp.MustCompile(`^[a-z0-9-]+$`)
 )
@@ -170,6 +170,7 @@ type baseView struct {
 	CaseDate       string
 	CaseDateHuman  string
 	AmbitoFilter   string
+	CCAAFilter     string
 	NovedadesCount int
 }
 
@@ -178,6 +179,10 @@ func (s *Server) newBaseView(r *http.Request, title, desc, canonPath string, noI
 	ambito := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("ambito")))
 	if ambito == "" {
 		ambito = "all"
+	}
+	ccaa := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("ccaa")))
+	if ambito != "autonomico" {
+		ccaa = ""
 	}
 	var novCount int
 	_ = s.db.SQL().QueryRowContext(r.Context(), `SELECT COUNT(*) FROM novedades_eventos`).Scan(&novCount)
@@ -193,6 +198,7 @@ func (s *Server) newBaseView(r *http.Request, title, desc, canonPath string, noI
 		CaseDate:       cd,
 		CaseDateHuman:  boe.FormatDateHuman(cd),
 		AmbitoFilter:   ambito,
+		CCAAFilter:     ccaa,
 		NovedadesCount: novCount,
 	}
 }
@@ -265,10 +271,6 @@ type lawCardView struct {
 
 func (s *Server) handleHomePage(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	ambito := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("ambito")))
-	if ambito == "" {
-		ambito = "all"
-	}
 	var totalNormas int
 	_ = s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM normas WHERE sin_articulado=0`).Scan(&totalNormas)
 	bv := s.newBaseView(
@@ -279,8 +281,12 @@ func (s *Server) handleHomePage(w http.ResponseWriter, r *http.Request) {
 		false,
 	)
 
+	ambitoFilter := bv.AmbitoFilter
+	if bv.AmbitoFilter == "autonomico" && bv.CCAAFilter != "" {
+		ambitoFilter = "autonomico:" + bv.CCAAFilter
+	}
 	destacadas := s.loadLawCardsByIDs(ctx, boe.CodigosDestacados, bv.CaseDate)
-	recientes := s.loadRecentLawCards(ctx, ambito, bv.CaseDate, 12)
+	recientes := s.loadRecentLawCards(ctx, ambitoFilter, bv.CaseDate, 12)
 	ultimaSync := s.db.GetConfig(ctx, "ultima_sync_utc", "")
 
 	s.render(w, "home.html", struct {
@@ -294,7 +300,7 @@ func (s *Server) handleHomePage(w http.ResponseWriter, r *http.Request) {
 		baseView:     bv,
 		TotalNormas:  totalNormas,
 		UltimaSync:   formatTimestampShort(ultimaSync),
-		AmbitoFilter: ambito,
+		AmbitoFilter: bv.AmbitoFilter,
 		Destacadas:   destacadas,
 		Recientes:    recientes,
 	}, http.StatusOK)
@@ -302,12 +308,12 @@ func (s *Server) handleHomePage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	ambito := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("ambito")))
-	if ambito == "" {
-		ambito = "all"
-	}
 	bv := s.newBaseView(r, fmt.Sprintf("Buscar: %s — Código Jurídico", q), "Búsqueda FTS5 de legislación consolidada del BOE.", "/buscar", true)
-	res, _ := s.search.Global(r.Context(), q, ambito, bv.CaseDate, 40)
+	ambitoFilter := bv.AmbitoFilter
+	if bv.AmbitoFilter == "autonomico" && bv.CCAAFilter != "" {
+		ambitoFilter = "autonomico:" + bv.CCAAFilter
+	}
+	res, _ := s.search.Global(r.Context(), q, ambitoFilter, bv.CaseDate, 40)
 
 	s.render(w, "search.html", struct {
 		baseView
@@ -315,7 +321,7 @@ func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
 		Result       search.GlobalResult
 	}{
 		baseView:     bv,
-		AmbitoFilter: ambito,
+		AmbitoFilter: bv.AmbitoFilter,
 		Result:       res,
 	}, http.StatusOK)
 }
@@ -954,16 +960,29 @@ func (s *Server) loadRecentLawCards(ctx context.Context, ambito, caseDate string
 	             estatus_derogacion, fecha_derogacion, estatus_anulacion, fecha_anulacion, vigencia_agotada, total_articulos
 	      FROM normas WHERE sin_articulado=0`
 	var args []any
-	switch ambito {
-	case "estatal":
-		q += ` AND LOWER(ambito) LIKE '%estatal%'`
-	case "autonomico":
-		q += ` AND LOWER(ambito) LIKE '%auton%'`
-	case "europeo":
-		q += ` AND LOWER(ambito) LIKE '%europ%'`
+	isCCAA := strings.HasPrefix(ambito, "autonomico:")
+	if isCCAA {
+		// Candidate set: Estatal, Europeo, or any Autonomic norm (filtered with accent-insensitive MatchAmbito below).
+		q += ` AND (LOWER(ambito) LIKE '%estatal%' OR LOWER(ambito) LIKE '%europ%' OR LOWER(ambito) LIKE '%auton%' OR ambito != '')`
+	} else {
+		switch ambito {
+		case "estatal":
+			q += ` AND LOWER(ambito) LIKE '%estatal%'`
+		case "autonomico":
+			q += ` AND LOWER(ambito) LIKE '%auton%'`
+		case "europeo":
+			q += ` AND LOWER(ambito) LIKE '%europ%'`
+		}
+	}
+	sqlLimit := limit * 2
+	if isCCAA {
+		sqlLimit = limit * 10
+		if sqlLimit < 200 {
+			sqlLimit = 200
+		}
 	}
 	q += ` ORDER BY fecha_actualizacion_boe DESC LIMIT ?`
-	args = append(args, limit*2)
+	args = append(args, sqlLimit)
 
 	rows, err := s.db.SQL().QueryContext(ctx, q, args...)
 	if err != nil {
@@ -975,6 +994,9 @@ func (s *Server) loadRecentLawCards(ctx context.Context, ambito, caseDate string
 		var n normaRow
 		if rows.Scan(&n.IDBOE, &n.Titulo, &n.Rango, &n.Ambito, &n.FechaPublicacion, &n.FechaVigencia, &n.FechaActualizacionBOE,
 			&n.EstatusDerogacion, &n.FechaDerogacion, &n.EstatusAnulacion, &n.FechaAnulacion, &n.VigenciaAgotada, &n.TotalArticulos) != nil {
+			continue
+		}
+		if isCCAA && !search.MatchAmbito(n.Ambito, ambito) {
 			continue
 		}
 		fPub := boe.FormatDateISO(n.FechaPublicacion)

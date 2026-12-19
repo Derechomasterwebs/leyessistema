@@ -37,6 +37,31 @@
           <option value="europeo"{{if eq .AmbitoFilter "europeo"}} selected{{end}}>Europeo (UE)</option>
         </select>
       </label>
+      <label class="date-wrap" id="ccaa-wrap" title="Comunidad Autónoma" {{if ne .AmbitoFilter "autonomico"}}hidden{{end}}>
+        <span class="sr-only">Comunidad Autónoma</span>
+        <select id="ccaa-select" class="date-input" aria-label="Comunidad Autónoma">
+          <option value=""{{if eq .CCAAFilter ""}} selected{{end}}>Todas las CCAA</option>
+          <option value="andalucia"{{if eq .CCAAFilter "andalucia"}} selected{{end}}>Andalucía</option>
+          <option value="aragon"{{if eq .CCAAFilter "aragon"}} selected{{end}}>Aragón</option>
+          <option value="asturias"{{if eq .CCAAFilter "asturias"}} selected{{end}}>Asturias</option>
+          <option value="balears"{{if eq .CCAAFilter "balears"}} selected{{end}}>Illes Balears</option>
+          <option value="canarias"{{if eq .CCAAFilter "canarias"}} selected{{end}}>Canarias</option>
+          <option value="cantabria"{{if eq .CCAAFilter "cantabria"}} selected{{end}}>Cantabria</option>
+          <option value="castilla-la mancha"{{if eq .CCAAFilter "castilla-la mancha"}} selected{{end}}>Castilla-La Mancha</option>
+          <option value="castilla y leon"{{if eq .CCAAFilter "castilla y leon"}} selected{{end}}>Castilla y León</option>
+          <option value="cataluna"{{if eq .CCAAFilter "cataluna"}} selected{{end}}>Cataluña</option>
+          <option value="valenciana"{{if eq .CCAAFilter "valenciana"}} selected{{end}}>C. Valenciana</option>
+          <option value="extremadura"{{if eq .CCAAFilter "extremadura"}} selected{{end}}>Extremadura</option>
+          <option value="galicia"{{if eq .CCAAFilter "galicia"}} selected{{end}}>Galicia</option>
+          <option value="la rioja"{{if eq .CCAAFilter "la rioja"}} selected{{end}}>La Rioja</option>
+          <option value="madrid"{{if eq .CCAAFilter "madrid"}} selected{{end}}>Madrid</option>
+          <option value="murcia"{{if eq .CCAAFilter "murcia"}} selected{{end}}>Murcia</option>
+          <option value="navarra"{{if eq .CCAAFilter "navarra"}} selected{{end}}>Navarra</option>
+          <option value="pais vasco"{{if eq .CCAAFilter "pais vasco"}} selected{{end}}>País Vasco</option>
+          <option value="ceuta"{{if eq .CCAAFilter "ceuta"}} selected{{end}}>Ceuta</option>
+          <option value="melilla"{{if eq .CCAAFilter "melilla"}} selected{{end}}>Melilla</option>
+        </select>
+      </label>
       <label class="date-wrap" title="Máquina del Tiempo: fecha del caso">
         <span class="sr-only">Fecha del caso</span>
         <input type="date" id="case-date-input" class="date-input" value="{{.CaseDate}}" aria-label="Fecha del caso">
