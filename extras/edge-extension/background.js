@@ -250,13 +250,119 @@ async function fetchRealPdfBlob(pdfUrl, allowFollowHtml = true) {
   );
 }
 
+function base64ToUint8Array(b64) {
+  const binary = atob(b64);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+// Ejecuta fetch() DENTRO del contexto de la pestaña de poderjudicial.es para que
+// Edge envíe Referer, Sec-Fetch-Site: same-origin y las cookies reales de la sesión
+// (evita el HTTP 403 que CENDOJ devuelve a las peticiones originadas desde chrome-extension://).
+async function fetchPdfBytesInPageContext(searchTabId, targetUrl) {
+  if (!searchTabId || !isAllowedHttpUrl(targetUrl)) return null;
+  const [{ result }] = await chrome.scripting.executeScript({
+    target: { tabId: searchTabId },
+    func: async (url) => {
+      const findAccessUrl = (html, base) => {
+        const patterns = [
+          /<object[^>]+data\s*=\s*["']([^"']*accessToPDF[^"']*)["']/i,
+          /<embed[^>]+src\s*=\s*["']([^"']*accessToPDF[^"']*)["']/i,
+          /<a[^>]+href\s*=\s*["']([^"']*accessToPDF[^"']*)["']/i,
+          /<iframe[^>]+src\s*=\s*["']([^"']*accessToPDF[^"']*)["']/i,
+          /href\s*=\s*["']([^"']*(?:\.pdf|download[^"']*|descarg[^"']*)[^"']*)["']/i,
+        ];
+        for (const re of patterns) {
+          const m = re.exec(html);
+          if (m && m[1]) {
+            const raw = m[1].replace(/&amp;/g, "&").trim();
+            try {
+              const resolved = new URL(raw, base).href;
+              if (resolved !== base && /^https?:\/\//i.test(resolved)) return resolved;
+            } catch {}
+          }
+        }
+        return null;
+      };
+
+      const fetchOne = async (u, followHtml) => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 25000);
+        try {
+          const res = await fetch(u, {
+            credentials: "same-origin",
+            headers: { Accept: "application/pdf,text/html,*/*" },
+            signal: controller.signal,
+          });
+          if (!res.ok) {
+            return { ok: false, error: `HTTP ${res.status}`, status: res.status };
+          }
+          const buf = new Uint8Array(await res.arrayBuffer());
+          const isPdf =
+            buf.length >= 500 &&
+            buf[0] === 0x25 &&
+            buf[1] === 0x50 &&
+            buf[2] === 0x44 &&
+            buf[3] === 0x46 &&
+            buf[4] === 0x2d;
+          if (isPdf) {
+            let binary = "";
+            const chunkSize = 0x8000;
+            for (let i = 0; i < buf.length; i += chunkSize) {
+              binary += String.fromCharCode.apply(null, buf.subarray(i, i + chunkSize));
+            }
+            return { ok: true, b64: btoa(binary), size: buf.length };
+          }
+          const ctype = (res.headers.get("content-type") || "").toLowerCase();
+          if (followHtml && (ctype.includes("text/html") || !ctype)) {
+            const html = new TextDecoder("utf-8").decode(buf);
+            const nested = findAccessUrl(html, res.url || u);
+            if (nested) {
+              return await fetchOne(nested, false);
+            }
+          }
+          return { ok: false, error: `No es PDF (${ctype || "desconocido"})` };
+        } catch (err) {
+          return { ok: false, error: err?.name === "AbortError" ? "Timeout 25s" : String(err) };
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+
+      return await fetchOne(url, true);
+    },
+    args: [targetUrl],
+  });
+
+  if (result && result.ok && result.b64) {
+    return new Blob([base64ToUint8Array(result.b64)], { type: "application/pdf" });
+  }
+  if (result && result.error) {
+    throw new Error(`Descarga CENDOJ (same-origin): ${result.error}`);
+  }
+  return null;
+}
+
 // Abre cada documento en una pestaña temporal dentro de la MISMA ventana dedicada
 // de Edge (más natural, usa la sesión real del navegador y evita bloqueos JS),
-// resuelve la URL real de accessToPDF, descarga los bytes y cierra la pestaña.
-async function fetchPdfBlobViaDedicatedTab(windowId, containerUrl) {
+// resuelve la URL real de accessToPDF, descarga los bytes vía same-origin y cierra la pestaña.
+async function fetchPdfBlobViaDedicatedTab(windowId, searchTabId, containerUrl) {
   if (!isAllowedHttpUrl(containerUrl)) {
     throw new Error("Enlace no válido (solo se permiten URLs http/https).");
   }
+  // 1. Intento directo same-origin desde la pestaña de resultados (sin 403 ni archivos en disco)
+  try {
+    const directBlob = await fetchPdfBytesInPageContext(searchTabId, containerUrl);
+    if (directBlob) return directBlob;
+  } catch {
+    // Si falló, abrimos la pestaña temporal del documento para obtener sesión/URL real.
+  }
+
+  // 2. Abrir en pestaña temporal dentro de la misma ventana dedicada
   let docTab = null;
   try {
     docTab = await chrome.tabs.create({
@@ -265,7 +371,7 @@ async function fetchPdfBlobViaDedicatedTab(windowId, containerUrl) {
       active: false,
     });
     await waitForTabComplete(docTab.id, 25000);
-    await sleep(500);
+    await sleep(600);
 
     let realUrl = containerUrl;
     try {
@@ -284,9 +390,11 @@ async function fetchPdfBlobViaDedicatedTab(windowId, containerUrl) {
         realUrl = result;
       }
     } catch {
-      // Si la pestaña ya abrió un PDF directo o no permite script, caemos a fetch directo.
+      // Si la pestaña ya renderizó el PDF nativo, usamos realUrl desde la pestaña de resultados.
     }
 
+    const blobFromPage = await fetchPdfBytesInPageContext(searchTabId, realUrl);
+    if (blobFromPage) return blobFromPage;
     return await fetchRealPdfBlob(realUrl, true);
   } finally {
     if (docTab && docTab.id) {
@@ -732,7 +840,7 @@ async function runAutopilotCycle(isResume = false) {
         });
 
         try {
-          const blob = await fetchPdfBlobViaDedicatedTab(windowId, it.url);
+          const blob = await fetchPdfBlobViaDedicatedTab(windowId, tabId, it.url);
           // Disparamos la subida al servidor en paralelo mientras pasamos a la siguiente pestaña
           launchUpload(it, blob, i);
         } catch (err) {
