@@ -1,6 +1,8 @@
 package web
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -8,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"math/big"
 	"net/http"
@@ -18,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	edgeext "github.com/Derechomasterwebs/leyessistema/extras/edge-extension"
 	"github.com/Derechomasterwebs/leyessistema/internal/cendoj"
 )
 
@@ -312,4 +316,38 @@ func (s *Server) handleCendojPairRevoke(w http.ResponseWriter, r *http.Request) 
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
+
+func (s *Server) handleAdminCendojExtensionZip(w http.ResponseWriter, r *http.Request) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	err := fs.WalkDir(edgeext.FS, ".", func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return walkErr
+		}
+		data, err := edgeext.FS.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		fw, err := zw.Create("leyesserver-edge/" + path)
+		if err != nil {
+			return err
+		}
+		_, err = fw.Write(data)
+		return err
+	})
+	if err != nil {
+		http.Error(w, "error generando zip de la extensión", http.StatusInternalServerError)
+		return
+	}
+	if err := zw.Close(); err != nil {
+		http.Error(w, "error cerrando zip de la extensión", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", `attachment; filename="leyesserver-edge-extension.zip"`)
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(buf.Bytes())
+}
+
 

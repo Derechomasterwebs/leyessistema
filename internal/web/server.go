@@ -164,6 +164,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/cendoj/config", s.requireAdmin(s.handleAdminCendojSaveConfig))
 	mux.HandleFunc("POST /admin/cendoj/action", s.requireAdmin(s.handleAdminCendojAction))
 	mux.HandleFunc("POST /admin/cendoj/pair", s.requireAdmin(s.handleAdminCendojPair))
+	mux.HandleFunc("GET /admin/cendoj/extension.zip", s.requireAdmin(s.handleAdminCendojExtensionZip))
 	mux.HandleFunc("POST /admin/config", s.requireAdmin(s.handleAdminSaveConfig))
 
 	// SSR pages
