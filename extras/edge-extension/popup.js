@@ -36,10 +36,13 @@ function renderAutopilot(s) {
   const badge = $("ap-badge");
   const btnStart = $("btn-ap-start");
   const btnResume = $("btn-ap-resume");
+  const btnUnlimitedResume = $("btn-ap-unlimited-resume");
   const btnStop = $("btn-ap-stop");
+  $("ap-unlimited").checked = Boolean(s.autopilotUnlimited);
 
   btnStart.classList.add("hidden");
   btnResume.classList.add("hidden");
+  btnUnlimitedResume.classList.add("hidden");
   btnStop.classList.add("hidden");
 
   if (state === "paused_captcha") {
@@ -53,6 +56,7 @@ function renderAutopilot(s) {
     badge.className = "badge warn";
     btnResume.textContent = "▶ Seguir (+100 más)";
     btnResume.classList.remove("hidden");
+    btnUnlimitedResume.classList.remove("hidden");
     btnStop.classList.remove("hidden");
   } else if (state === "working" || state === "checking") {
     badge.textContent = state === "working" ? "Trabajando" : "Consultando";
@@ -79,6 +83,7 @@ async function refreshUI() {
     "autopilotEnabled",
     "autopilotState",
     "autopilotMessage",
+    "autopilotUnlimited",
   ]);
   if (s.serverUrl) $("server-url").value = s.serverUrl;
   const linked = Boolean(s.serverUrl && s.token);
@@ -96,6 +101,12 @@ async function refreshUI() {
 
 chrome.storage.onChanged.addListener(() => {
   refreshUI().catch(() => {});
+});
+
+$("ap-unlimited").addEventListener("change", async (ev) => {
+  const unlimited = Boolean(ev.target.checked);
+  await sendBg({ type: "AUTOPILOT_SET_UNLIMITED", unlimited });
+  setLog(unlimited ? "Modo sin límite activado (seguirá hasta que pares)." : "Límite por tandas de 100 activado.");
 });
 
 $("btn-pair").addEventListener("click", async () => {
@@ -136,6 +147,16 @@ $("btn-ap-resume").addEventListener("click", async () => {
     return;
   }
   setLog("Reanudando autopiloto en la ventana dedicada…");
+  await refreshUI();
+});
+
+$("btn-ap-unlimited-resume").addEventListener("click", async () => {
+  const res = await sendBg({ type: "AUTOPILOT_RESUME", unlimited: true });
+  if (!res || !res.ok) {
+    setLog(`Error: ${(res && res.error) || "no se pudo continuar"}`);
+    return;
+  }
+  setLog("Continuando sin límite de 100…");
   await refreshUI();
 });
 

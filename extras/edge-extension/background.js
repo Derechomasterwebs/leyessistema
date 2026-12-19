@@ -70,6 +70,7 @@ async function getSession() {
     "autopilotPage",
     "autopilotUploaded",
     "autopilotBatchTarget",
+    "autopilotUnlimited",
     "autopilotSkipped",
     "autopilotErrors",
     "autopilotFound",
@@ -503,7 +504,7 @@ async function runAutopilotCycle(isResume = false) {
       fecha = task.fecha;
       pageNum = Math.max(1, Number(task.ultimaPagina) || 1);
       uploaded = 0;
-      batchTarget = BATCH_SIZE;
+      batchTarget = s.autopilotUnlimited ? 999999 : BATCH_SIZE;
       skipped = 0;
       errors = 0;
       found = 0;
@@ -777,14 +778,14 @@ async function runAutopilotCycle(isResume = false) {
         ultimaPagina: pageNum,
       });
 
-      if (uploaded >= batchTarget) {
+      if (!s.autopilotUnlimited && uploaded >= batchTarget) {
         stopKeepAliveHeartbeat();
         await setAutopilot({
           autopilotState: "paused_limit",
           autopilotUploaded: uploaded,
           autopilotSkipped: skipped,
           autopilotErrors: errors,
-          autopilotMessage: `Lote completado (${uploaded} subidas, ${skipped} omitidas en ${fecha}). ¿Sigo (+${BATCH_SIZE}) o paro?`,
+          autopilotMessage: `Lote completado (${uploaded} subidas, ${skipped} omitidas en ${fecha}). ¿Sigo (+${BATCH_SIZE}), sin límite o paro?`,
         });
         return;
       }
@@ -878,6 +879,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         return;
       }
 
+      if (msg.type === "AUTOPILOT_SET_UNLIMITED") {
+        await setAutopilot({ autopilotUnlimited: Boolean(msg.unlimited) });
+        sendResponse({ ok: true, unlimited: Boolean(msg.unlimited) });
+        return;
+      }
+
       if (msg.type === "AUTOPILOT_RESUME") {
         const s = await getSession();
         const patch = {
@@ -885,7 +892,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           autopilotState: "working",
           autopilotMessage: "Reanudando en la ventana dedicada…",
         };
-        if (s.autopilotState === "paused_limit") {
+        if (msg.unlimited) {
+          patch.autopilotUnlimited = true;
+          patch.autopilotBatchTarget = 999999;
+          patch.autopilotMessage = "Continuando sin límite de 100 (modo continuo)…";
+        } else if (s.autopilotState === "paused_limit") {
           patch.autopilotBatchTarget = (Number(s.autopilotBatchTarget) || BATCH_SIZE) + BATCH_SIZE;
           patch.autopilotMessage = `Continuando hasta ${patch.autopilotBatchTarget} sentencias…`;
         }
