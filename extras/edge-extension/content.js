@@ -123,14 +123,21 @@
     if (blocked) {
       return { ok: false, blocked: true, error: blocked };
     }
-    const links = Array.from(
-      document.querySelectorAll("a[href*='.pdf'], a[href*='sentencia'], a[title*='PDF' i]")
+    const directPdfLinks = Array.from(
+      document.querySelectorAll(
+        "a[href*='.pdf' i], a[title*='PDF' i], a[aria-label*='PDF' i], a[href*='descarg' i], a[href*='download' i]"
+      )
     );
+    const links =
+      directPdfLinks.length > 0
+        ? directPdfLinks
+        : Array.from(document.querySelectorAll("a[href*='sentencia' i]"));
     const seen = new Set();
     const items = [];
     for (const a of links) {
       const href = a.href || "";
       if (!href || seen.has(href)) continue;
+      if (href.startsWith("javascript:") || href.endsWith("#")) continue;
       seen.add(href);
       const container = a.closest("tr, li, article, .resultado, .item, div") || a.parentElement;
       const text = (container ? container.innerText : a.innerText) || "";

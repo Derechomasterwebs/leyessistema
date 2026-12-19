@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -259,13 +260,30 @@ func (s *Service) ProcessPDF(ctx context.Context, pdfPath string, usarIA bool, m
 }
 
 func (s *Service) extractText(ctx context.Context, pdfPath string) (string, error) {
+	f, err := os.Open(pdfPath)
+	if err != nil {
+		return "", fmt.Errorf("no se pudo abrir %s: %w", filepath.Base(pdfPath), err)
+	}
+	var head [5]byte
+	n, _ := f.Read(head[:])
+	_ = f.Close()
+	if n < 5 || string(head[:]) != "%PDF-" {
+		return "", fmt.Errorf("el archivo recibido (%s) no es un PDF válido (¿página HTML o redirección en vez de PDF?)", filepath.Base(pdfPath))
+	}
+
 	bin := s.cfg.PDFToTextBin
 	if bin == "" {
 		bin = "pdftotext"
 	}
+	var stderr strings.Builder
 	cmd := exec.CommandContext(ctx, bin, "-enc", "UTF-8", pdfPath, "-")
+	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
+		detail := strings.TrimSpace(stderr.String())
+		if detail != "" {
+			return "", fmt.Errorf("error ejecutando %s: %s (%w)", bin, detail, err)
+		}
 		return "", fmt.Errorf("error ejecutando %s (¿está instalado poppler-utils?): %w", bin, err)
 	}
 	return string(out), nil

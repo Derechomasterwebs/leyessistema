@@ -138,18 +138,61 @@ async function apiCheckExisting(serverUrl, token, items) {
   return data;
 }
 
-async function apiUploadPdfUrl(serverUrl, token, pdfUrl, filename) {
-  if (!isAllowedHttpUrl(pdfUrl)) {
-    throw new Error("Enlace no válido (solo se permiten URLs http/https).");
+async function isRealPdfBlob(blob) {
+  if (!blob || blob.size < 500) return false;
+  const buf = new Uint8Array(await blob.slice(0, 5).arrayBuffer());
+  return (
+    buf[0] === 0x25 && // %
+    buf[1] === 0x50 && // P
+    buf[2] === 0x44 && // D
+    buf[3] === 0x46 && // F
+    buf[4] === 0x2d    // -
+  );
+}
+
+function findPdfLinkInHtml(htmlText, baseUrl) {
+  const re = /href\s*=\s*["']([^"']*(?:\.pdf|pdf[^"']*|download[^"']*|descarg[^"']*)[^"']*)["']/gi;
+  let m;
+  while ((m = re.exec(htmlText)) !== null) {
+    try {
+      const resolved = new URL(m[1], baseUrl).href;
+      if (isAllowedHttpUrl(resolved) && resolved !== baseUrl) {
+        return resolved;
+      }
+    } catch {
+      continue;
+    }
   }
+  return null;
+}
+
+async function fetchRealPdfBlob(pdfUrl, allowFollowHtml = true) {
   const pdfRes = await fetch(pdfUrl, { credentials: "include" });
   if (!pdfRes.ok) {
     throw new Error(`Descarga CENDOJ HTTP ${pdfRes.status}`);
   }
+  const ctype = (pdfRes.headers.get("content-type") || "").toLowerCase();
   const blob = await pdfRes.blob();
-  if (blob.size < 500) {
-    throw new Error("Respuesta demasiado pequeña (¿no es un PDF o pide verificación?).");
+  if (await isRealPdfBlob(blob)) {
+    return blob;
   }
+  if (allowFollowHtml && ctype.includes("text/html")) {
+    const htmlText = await blob.text();
+    const nested = findPdfLinkInHtml(htmlText, pdfRes.url || pdfUrl);
+    if (nested) {
+      return await fetchRealPdfBlob(nested, false);
+    }
+  }
+  throw new Error(
+    `El enlace no devolvió un PDF real (${ctype || "tipo desconocido"}) — parece una página HTML o aviso de CENDOJ.`
+  );
+}
+
+async function apiUploadPdfUrl(serverUrl, token, pdfUrl, filename) {
+  if (!isAllowedHttpUrl(pdfUrl)) {
+    throw new Error("Enlace no válido (solo se permiten URLs http/https).");
+  }
+  const blob = await fetchRealPdfBlob(pdfUrl, true);
   const safeName = (filename || "sentencia.pdf").replace(/[^\w.-]+/g, "_");
   const fd = new FormData();
   fd.append("pdf", blob, safeName.endsWith(".pdf") ? safeName : `${safeName}.pdf`);
