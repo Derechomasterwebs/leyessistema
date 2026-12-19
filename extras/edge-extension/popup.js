@@ -74,6 +74,32 @@ function renderAutopilot(s) {
   }
 }
 
+function renderManual(s) {
+  const mState = s.manualState || "idle";
+  const btnScan = $("btn-scan-upload");
+  const btnResume = $("btn-manual-resume");
+  const btnStop = $("btn-stop");
+  const prog = $("progress");
+  const progText = $("progress-text");
+
+  if (mState === "paused_captcha") {
+    btnScan.classList.add("hidden");
+    btnResume.classList.remove("hidden");
+    btnStop.classList.remove("hidden");
+    prog.classList.remove("hidden");
+    progText.textContent = s.manualMessage || "Pausado por CAPTCHA. Resuélvelo en la pestaña y pulsa «Seguir».";
+  } else if (mState === "working") {
+    btnScan.classList.add("hidden");
+    btnResume.classList.add("hidden");
+    btnStop.classList.remove("hidden");
+    prog.classList.remove("hidden");
+  } else {
+    btnScan.classList.remove("hidden");
+    btnResume.classList.add("hidden");
+    btnStop.classList.add("hidden");
+  }
+}
+
 async function refreshUI() {
   const s = await chrome.storage.local.get([
     "serverUrl",
@@ -84,6 +110,8 @@ async function refreshUI() {
     "autopilotState",
     "autopilotMessage",
     "autopilotUnlimited",
+    "manualState",
+    "manualMessage",
   ]);
   if (s.serverUrl) $("server-url").value = s.serverUrl;
   const linked = Boolean(s.serverUrl && s.token);
@@ -96,6 +124,7 @@ async function refreshUI() {
     $("linked-exp").textContent = s.expiresAt ? new Date(s.expiresAt).toLocaleString("es-ES") : "12h";
     $("next-date").textContent = s.nextDate || "—";
     renderAutopilot(s);
+    renderManual(s);
   }
 }
 
@@ -200,6 +229,11 @@ $("btn-fill").addEventListener("click", async () => {
     return;
   }
   setLog(`Fecha rellenada (${result.fechaEs}). Pulsa Buscar tú en CENDOJ.`);
+});
+
+$("btn-manual-resume").addEventListener("click", async () => {
+  await sendBg({ type: "MANUAL_RESUME" });
+  setLog("Reanudando modo manual en esta pestaña…");
 });
 
 $("btn-stop").addEventListener("click", async () => {

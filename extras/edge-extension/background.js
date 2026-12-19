@@ -963,6 +963,53 @@ async function runAutopilotCycle(isResume = false) {
 
 let manualBusy = false;
 let manualStopRequested = false;
+let manualResumeResolver = null;
+
+function isCaptchaLikeError(msg) {
+  const m = String(msg || "").toLowerCase();
+  return (
+    m.includes("http 403") ||
+    m.includes("http 429") ||
+    m.includes("captcha") ||
+    m.includes("verificación") ||
+    m.includes("verificacion") ||
+    m.includes("acceso denegado") ||
+    m.includes("demasiadas peticiones")
+  );
+}
+
+async function pauseManualForCaptcha(tabId, windowId, hudSafe, reason) {
+  // NO cierra la pestaña ni pierde el progreso: la deja abierta y enfocada
+  // para que resuelvas el CAPTCHA y pulses «Seguir».
+  stopKeepAliveHeartbeat();
+  await chrome.storage.local.set({
+    manualState: "paused_captcha",
+    manualMessage: reason,
+  });
+  await hudSafe({
+    title: "leyesserver · Pausado (verificación)",
+    detail: reason,
+    remainingText: "Resuelve la verificación en esta pestaña y pulsa «Seguir» en el icono de la extensión.",
+    tone: "warn",
+  });
+  try {
+    await chrome.windows.update(windowId, { focused: true });
+    await chrome.tabs.update(tabId, { active: true });
+  } catch {
+    // ignore
+  }
+  await new Promise((resolve) => {
+    manualResumeResolver = resolve;
+  });
+  manualResumeResolver = null;
+  if (!manualStopRequested) {
+    startKeepAliveHeartbeat();
+    await chrome.storage.local.set({
+      manualState: "working",
+      manualMessage: "Reanudando descarga manual…",
+    });
+  }
+}
 
 // Modo manual instantáneo: usa los mismos selectores, HUD flotante, marcadores
 // de tarjeta, deduplicación (/check), descarga same-origin y confirmación del
@@ -972,6 +1019,7 @@ async function runManualPageUpload(tabId, windowId) {
   if (manualBusy) return;
   manualBusy = true;
   manualStopRequested = false;
+  manualResumeResolver = null;
 
   const hudSafe = (info) =>
     execInTab(tabId, (data) => window.__leyesserverCendoj.updateHud(data), [info]).catch(() => {});
@@ -982,9 +1030,15 @@ async function runManualPageUpload(tabId, windowId) {
     const s = await getSession();
     if (!s.serverUrl || !s.token) return;
 
+    await chrome.storage.local.set({ manualState: "working", manualMessage: "Descargando esta página…" });
     startKeepAliveHeartbeat();
 
-    const scan = await execInTab(tabId, () => window.__leyesserverCendoj.scanPdfLinks());
+    let scan = await execInTab(tabId, () => window.__leyesserverCendoj.scanPdfLinks());
+    if (scan && scan.blocked) {
+      await pauseManualForCaptcha(tabId, windowId, hudSafe, scan.error);
+      if (manualStopRequested) return;
+      scan = await execInTab(tabId, () => window.__leyesserverCendoj.scanPdfLinks());
+    }
     if (!scan || !scan.ok) {
       await hudSafe({
         title: "leyesserver · Modo manual",
@@ -1087,6 +1141,13 @@ async function runManualPageUpload(tabId, windowId) {
 
     for (let i = 0; i < pending.length; i++) {
       if (manualStopRequested) break;
+
+      const checkNow = await execInTab(tabId, () => window.__leyesserverCendoj.detectVisibleCheck()).catch(() => null);
+      if (checkNow) {
+        await pauseManualForCaptcha(tabId, windowId, hudSafe, checkNow);
+        if (manualStopRequested) break;
+      }
+
       const it = pending[i];
       const labelShort = it.ecli || it.roj || it.filename;
       await markSafe(it.key, "downloading", "⬇ Bajando PDF (sin espera)…");
@@ -1104,8 +1165,20 @@ async function runManualPageUpload(tabId, windowId) {
         const blob = await fetchPdfBlobViaDedicatedTab(windowId, tabId, it.url);
         launchUpload(it, blob, i);
       } catch (err) {
-        errCount++;
         const errMsg = err?.message || String(err);
+        if (isCaptchaLikeError(errMsg)) {
+          await markSafe(it.key, "downloading", "⏸ Pausado por CAPTCHA/403");
+          await pauseManualForCaptcha(
+            tabId,
+            windowId,
+            hudSafe,
+            `Posible CAPTCHA o bloqueo en ${labelShort} (${errMsg.slice(0, 80)}).`
+          );
+          if (manualStopRequested) break;
+          i--; // Reintentar esta misma sentencia al pulsar «Seguir»
+          continue;
+        }
+        errCount++;
         await markSafe(it.key, "error", `✗ ${errMsg.slice(0, 70)}`);
         lastConfirmText = `✗ Error en ${labelShort}: ${errMsg.slice(0, 80)}`;
       }
@@ -1130,6 +1203,8 @@ async function runManualPageUpload(tabId, windowId) {
     });
   } finally {
     manualBusy = false;
+    manualResumeResolver = null;
+    await chrome.storage.local.set({ manualState: "idle", manualMessage: "" }).catch(() => {});
     if (!apBusy) {
       stopKeepAliveHeartbeat();
     }
@@ -1158,8 +1233,19 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         return;
       }
 
+      if (msg.type === "MANUAL_RESUME") {
+        if (manualResumeResolver) {
+          manualResumeResolver();
+        }
+        sendResponse({ ok: true });
+        return;
+      }
+
       if (msg.type === "MANUAL_STOP") {
         manualStopRequested = true;
+        if (manualResumeResolver) {
+          manualResumeResolver();
+        }
         sendResponse({ ok: true });
         return;
       }
