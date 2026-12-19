@@ -66,6 +66,75 @@
   </form>
 </div>
 
+<h2>Configuración de APIs y sistema</h2>
+<div class="articulo-card" style="margin-bottom:28px;">
+  <p style="font-size:0.86rem;color:var(--text-muted);margin-top:0;">
+    Se guarda en SQLite (<code>app_config</code>) y se aplica al instante sin reiniciar ni perderse en <code>apt upgrade</code>.
+    Las claves de API nunca se muestran completas en pantalla.
+  </p>
+  <form method="post" action="/admin/config" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;">
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:0.84rem;">
+      <strong>Groq API Key {{if .GroqReady}}<span class="tag vigente">{{.GroqMasked}}</span>{{else}}<span class="tag">no configurada</span>{{end}}</strong>
+      <input type="password" name="groq_api_key" class="filter-input" placeholder="gsk_... (vacío = mantener)" autocomplete="off">
+      {{if .GroqReady}}<span style="font-size:0.78rem;"><input type="checkbox" name="clear_groq" value="1"> Eliminar clave actual</span>{{end}}
+    </label>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:0.84rem;">
+      <strong>Modelo Groq</strong>
+      <input type="text" name="groq_model" class="filter-input" value="{{.Cfg.GroqModel}}">
+    </label>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:0.84rem;">
+      <strong>Límite diario Alias IA</strong>
+      <input type="number" name="groq_daily_limit" class="filter-input" min="1" value="{{.Cfg.GroqDailyLimit}}">
+    </label>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:0.84rem;">
+      <strong>URL pública (<code>SITE_URL</code>)</strong>
+      <input type="text" name="site_url" class="filter-input" value="{{.Cfg.SiteURL}}">
+    </label>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:0.84rem;">
+      <strong>Peticiones BOE/seg</strong>
+      <input type="number" step="0.5" name="boe_rps" class="filter-input" min="0.5" max="20" value="{{.Cfg.BOERPS}}">
+    </label>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:0.84rem;">
+      <strong>Workers concurrentes BOE (1-8)</strong>
+      <input type="number" name="boe_workers" class="filter-input" min="1" max="8" value="{{.Cfg.BOEWorkers}}">
+    </label>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:0.84rem;">
+      <strong>Lote sync BOE</strong>
+      <input type="number" name="sync_batch_limit" class="filter-input" min="1" value="{{.Cfg.SyncBatchLimit}}">
+    </label>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:0.84rem;">
+      <strong>Lote auditoría metadatos</strong>
+      <input type="number" name="audit_batch_limit" class="filter-input" min="1" value="{{.Cfg.AuditBatchLimit}}">
+    </label>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:0.84rem;">
+      <strong>Lote remisiones</strong>
+      <input type="number" name="remisiones_batch_limit" class="filter-input" min="1" value="{{.Cfg.RemisionesLimit}}">
+    </label>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:0.84rem;">
+      <strong>Retención derogadas (años)</strong>
+      <input type="number" name="retention_years" class="filter-input" min="1" max="50" value="{{.Cfg.RetentionYears}}">
+    </label>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:0.84rem;">
+      <strong>Intervalo scheduler</strong>
+      <input type="text" name="sync_interval" class="filter-input" value="{{.Cfg.SyncInterval}}" placeholder="6h">
+    </label>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:0.84rem;">
+      <strong>Binario WeasyPrint</strong>
+      <input type="text" name="weasyprint_bin" class="filter-input" value="{{.Cfg.WeasyPrintBin}}">
+    </label>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:0.84rem;">
+      <strong>Binario pdftotext</strong>
+      <input type="text" name="pdftotext_bin" class="filter-input" value="{{.Cfg.PDFToTextBin}}">
+    </label>
+    <label style="display:flex;align-items:center;gap:6px;font-size:0.85rem;padding-top:18px;">
+      <input type="checkbox" name="enable_scheduler" value="1" {{if .Cfg.EnableScheduler}}checked{{end}}> Scheduler automático activo
+    </label>
+    <div style="grid-column:1 / -1;display:flex;justify-content:flex-end;margin-top:6px;">
+      <button type="submit" class="nav-pill active">Guardar configuración</button>
+    </div>
+  </form>
+</div>
+
 <h2>Últimas ejecuciones (<code>sync_runs</code>)</h2>
 <div style="overflow-x:auto;">
   <table style="width:100%;border-collapse:collapse;font-size:0.84rem;">

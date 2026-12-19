@@ -101,6 +101,66 @@ func (c Config) EnsureDirs() error {
 	return nil
 }
 
+// ApplyOverrides merges string key/value pairs (from SQLite app_config) onto c.
+// Unknown or invalid values are ignored safely.
+func (c *Config) ApplyOverrides(ov map[string]string) {
+	if v := strings.TrimSpace(ov["site_url"]); v != "" {
+		v = strings.TrimRight(v, "/")
+		if !strings.HasPrefix(v, "http://") && !strings.HasPrefix(v, "https://") {
+			v = "https://" + v
+		}
+		c.SiteURL = v
+	}
+	if v := strings.TrimSpace(ov["groq_api_key"]); v != "" || ov["__clear_groq"] == "1" {
+		if ov["__clear_groq"] == "1" {
+			c.GroqAPIKey = ""
+		} else {
+			c.GroqAPIKey = v
+		}
+	}
+	if v := strings.TrimSpace(ov["groq_model"]); v != "" {
+		c.GroqModel = v
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(ov["groq_daily_limit"])); err == nil && n > 0 {
+		c.GroqDailyLimit = n
+	}
+	if f, err := strconv.ParseFloat(strings.TrimSpace(ov["boe_rps"]), 64); err == nil && f > 0 && f <= 20 {
+		c.BOERPS = f
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(ov["boe_workers"])); err == nil && n >= 1 && n <= 8 {
+		c.BOEWorkers = n
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(ov["sync_batch_limit"])); err == nil && n > 0 {
+		c.SyncBatchLimit = n
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(ov["audit_batch_limit"])); err == nil && n > 0 {
+		c.AuditBatchLimit = n
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(ov["remisiones_batch_limit"])); err == nil && n > 0 {
+		c.RemisionesLimit = n
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(ov["retention_years"])); err == nil && n >= 1 && n <= 50 {
+		c.RetentionYears = n
+	}
+	if d, err := time.ParseDuration(strings.TrimSpace(ov["sync_interval"])); err == nil && d >= 15*time.Minute {
+		c.SyncInterval = d
+	}
+	if v, ok := ov["enable_scheduler"]; ok && v != "" {
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "1", "true", "yes", "on", "si", "sí":
+			c.EnableScheduler = true
+		case "0", "false", "no", "off":
+			c.EnableScheduler = false
+		}
+	}
+	if v := strings.TrimSpace(ov["weasyprint_bin"]); v != "" {
+		c.WeasyPrintBin = v
+	}
+	if v := strings.TrimSpace(ov["pdftotext_bin"]); v != "" {
+		c.PDFToTextBin = v
+	}
+}
+
 func loadEnvFile(path string) {
 	b, err := os.ReadFile(path)
 	if err != nil {

@@ -39,6 +39,11 @@ func NewService(database *db.DB, cfg config.Config) *Service {
 	}
 }
 
+// UpdateConfig updates runtime Groq/limit settings without restarting.
+func (s *Service) UpdateConfig(cfg config.Config) {
+	s.cfg = cfg
+}
+
 // Result summarizes an alias enrichment run.
 type Result struct {
 	Skipped    bool

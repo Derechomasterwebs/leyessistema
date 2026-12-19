@@ -104,6 +104,11 @@ func NewService(database *db.DB, cfg config.Config) *Service {
 	}
 }
 
+// UpdateConfig updates runtime Groq/pdftotext settings without restarting.
+func (s *Service) UpdateConfig(cfg config.Config) {
+	s.cfg = cfg
+}
+
 // ProcessResult reports ingestion counts for a single PDF.
 type ProcessResult struct {
 	Anio        string

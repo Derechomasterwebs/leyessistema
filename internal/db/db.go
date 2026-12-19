@@ -133,6 +133,24 @@ func (d *DB) SetConfig(ctx context.Context, key, value string) error {
 	})
 }
 
+// GetConfigPrefix returns all app_config entries whose key starts with prefix,
+// stripping the prefix from the returned map keys.
+func (d *DB) GetConfigPrefix(ctx context.Context, prefix string) map[string]string {
+	out := map[string]string{}
+	rows, err := d.sqlDB.QueryContext(ctx, `SELECT key, value FROM app_config WHERE key LIKE ?`, prefix+"%")
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k, v string
+		if rows.Scan(&k, &v) == nil && len(k) > len(prefix) {
+			out[k[len(prefix):]] = v
+		}
+	}
+	return out
+}
+
 // Backup performs a hot consistent snapshot using SQLite VACUUM INTO.
 func (d *DB) Backup(ctx context.Context, destPath string) error {
 	d.writeMu.Lock()

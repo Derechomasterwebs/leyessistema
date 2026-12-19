@@ -139,6 +139,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/jobs/{job}", s.requireAdmin(s.handleAdminTriggerJob))
 	mux.HandleFunc("POST /admin/cronicas/upload", s.requireAdmin(s.handleAdminUploadCronica))
 	mux.HandleFunc("POST /admin/sentencias/upload", s.requireAdmin(s.handleAdminUploadSentencias))
+	mux.HandleFunc("POST /admin/config", s.requireAdmin(s.handleAdminSaveConfig))
 
 	// SSR pages
 	mux.HandleFunc("GET /novedades", s.handleNovedadesPage)

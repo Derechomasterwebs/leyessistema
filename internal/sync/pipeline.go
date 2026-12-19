@@ -28,6 +28,11 @@ func NewEngine(database *db.DB, client *boe.Client, cfg config.Config) *Engine {
 	return &Engine{db: database, client: client, cfg: cfg}
 }
 
+// UpdateConfig updates runtime BOE sync settings without restarting.
+func (e *Engine) UpdateConfig(cfg config.Config) {
+	e.cfg = cfg
+}
+
 // SyncResult summarizes a sync execution.
 type SyncResult struct {
 	TotalRemoto      int

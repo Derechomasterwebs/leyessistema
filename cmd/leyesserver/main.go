@@ -98,6 +98,7 @@ func openEnv(envFile string) (config.Config, *db.DB) {
 	if err != nil {
 		log.Fatalf("error abriendo SQLite (%s): %v", cfg.DBPath, err)
 	}
+	cfg.ApplyOverrides(database.GetConfigPrefix(context.Background(), "cfg_"))
 	return cfg, database
 }
 

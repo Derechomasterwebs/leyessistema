@@ -136,12 +136,24 @@ func (s *Server) handleAdminDashboard(w http.ResponseWriter, r *http.Request) {
 		_ = rows.Close()
 	}
 
+	groqMasked := ""
+	if s.cfg.GroqAPIKey != "" {
+		k := s.cfg.GroqAPIKey
+		if len(k) > 4 {
+			groqMasked = "••••" + k[len(k)-4:]
+		} else {
+			groqMasked = "••••"
+		}
+	}
+
 	bv := s.newBaseView(r, "Panel Admin — leyesserver", "Administración del servidor legislativo.", "/admin", true)
 	s.render(w, "admin.html", struct {
 		baseView
 		SessionExpires string
 		PDFReady       bool
 		GroqReady      bool
+		GroqMasked     string
+		Cfg            any
 		Flash          string
 		Stats          any
 		Runs           []runRow
@@ -150,6 +162,8 @@ func (s *Server) handleAdminDashboard(w http.ResponseWriter, r *http.Request) {
 		SessionExpires: info.ExpiresAt.Local().Format("02/01/2006 15:04"),
 		PDFReady:       s.pdf.Available(),
 		GroqReady:      s.cfg.GroqAPIKey != "",
+		GroqMasked:     groqMasked,
+		Cfg:            s.cfg,
 		Flash:          r.URL.Query().Get("msg"),
 		Stats:          stats,
 		Runs:           runs,
@@ -324,6 +338,59 @@ func (s *Server) handleAdminUploadSentencias(w http.ResponseWriter, r *http.Requ
 	}
 	msg := fmt.Sprintf("Sentencias procesadas: %d OK (%d vínculos a leyes/artículos), %d errores. Todos los PDFs originales han sido eliminados.",
 		okCount, totalLinks, errCount)
+	http.Redirect(w, r, "/admin?msg="+url.QueryEscape(msg), http.StatusSeeOther)
+}
+
+func (s *Server) handleAdminSaveConfig(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		http.Redirect(w, r, "/admin?msg="+url.QueryEscape("Error leyendo el formulario de configuración."), http.StatusSeeOther)
+		return
+	}
+	ctx := r.Context()
+	ov := map[string]string{
+		"site_url":               strings.TrimSpace(r.FormValue("site_url")),
+		"groq_model":             strings.TrimSpace(r.FormValue("groq_model")),
+		"groq_daily_limit":       strings.TrimSpace(r.FormValue("groq_daily_limit")),
+		"boe_rps":                strings.TrimSpace(r.FormValue("boe_rps")),
+		"boe_workers":            strings.TrimSpace(r.FormValue("boe_workers")),
+		"sync_batch_limit":       strings.TrimSpace(r.FormValue("sync_batch_limit")),
+		"audit_batch_limit":      strings.TrimSpace(r.FormValue("audit_batch_limit")),
+		"remisiones_batch_limit": strings.TrimSpace(r.FormValue("remisiones_batch_limit")),
+		"retention_years":        strings.TrimSpace(r.FormValue("retention_years")),
+		"sync_interval":          strings.TrimSpace(r.FormValue("sync_interval")),
+		"weasyprint_bin":         strings.TrimSpace(r.FormValue("weasyprint_bin")),
+		"pdftotext_bin":          strings.TrimSpace(r.FormValue("pdftotext_bin")),
+	}
+	if r.FormValue("enable_scheduler") == "1" {
+		ov["enable_scheduler"] = "true"
+	} else {
+		ov["enable_scheduler"] = "false"
+	}
+
+	clearGroq := r.FormValue("clear_groq") == "1"
+	newKey := strings.TrimSpace(r.FormValue("groq_api_key"))
+	if clearGroq {
+		ov["__clear_groq"] = "1"
+		_ = s.db.SetConfig(ctx, "cfg_groq_api_key", "")
+	} else if newKey != "" {
+		ov["groq_api_key"] = newKey
+		_ = s.db.SetConfig(ctx, "cfg_groq_api_key", newKey)
+	}
+
+	for k, v := range ov {
+		if k == "groq_api_key" || k == "__clear_groq" || v == "" {
+			continue
+		}
+		_ = s.db.SetConfig(ctx, "cfg_"+k, v)
+	}
+
+	// Apply live without requiring restart
+	s.cfg.ApplyOverrides(ov)
+	s.sync.UpdateConfig(s.cfg)
+	s.aliasIA.UpdateConfig(s.cfg)
+	s.cronicas.UpdateConfig(s.cfg)
+
+	msg := "Configuración guardada en SQLite y aplicada en vivo. (Los cambios de intervalo del scheduler o rutas se aplican al reiniciar.)"
 	http.Redirect(w, r, "/admin?msg="+url.QueryEscape(msg), http.StatusSeeOther)
 }
 
