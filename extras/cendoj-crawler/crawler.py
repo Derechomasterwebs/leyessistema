@@ -106,12 +106,39 @@ def upload_and_delete_pdf(pdf_path: str) -> bool:
 
 
 def has_block_or_captcha(page) -> Optional[str]:
+    """Detecta bloqueos o CAPTCHAs realmente visibles (evita falsos positivos
+    por la palabra 'captcha' dentro de scripts, comentarios o clases ocultas).
+    Nunca intenta saltarlos: solo detiene y pausa el worker."""
+    # 1. Widgets / iframes visibles de verificación anti-bot
+    for selector in (
+        "iframe[src*='recaptcha']",
+        "iframe[src*='hcaptcha']",
+        "iframe[src*='turnstile']",
+        ".g-recaptcha",
+        ".h-captcha",
+        ".cf-turnstile",
+        "img[src*='captcha' i]",
+    ):
+        try:
+            if page.locator(selector).first.is_visible(timeout=300):
+                return f"bloqueo/verificación visible detectada ({selector})"
+        except Exception:
+            continue
+
+    # 2. Mensajes de bloqueo reales en el texto visible de la página
     try:
-        content = page.content().lower()
+        visible_text = (page.inner_text("body") or "").lower()
     except Exception:
         return None
-    for marker in ("captcha", "recaptcha", "hcaptcha", "turnstile", "too many requests", "acceso denegado"):
-        if marker in content:
+    for marker in (
+        "too many requests",
+        "acceso denegado",
+        "demasiadas peticiones",
+        "verify you are human",
+        "checking your browser",
+        "introduzca el código de verificación",
+    ):
+        if marker in visible_text:
             return f"bloqueo/verificación detectada ({marker})"
     return None
 
