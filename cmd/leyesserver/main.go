@@ -60,6 +60,8 @@ func main() {
 		cmdCronicas(args)
 	case "sentencias":
 		cmdSentencias(args)
+	case "cendoj-setup":
+		cmdCendojSetup(args)
 	case "backup":
 		cmdBackup(args)
 	case "version", "--version", "-v":
@@ -87,6 +89,7 @@ Comandos disponibles:
   remisiones [--limit N]   Actualiza grafo bidireccional de concordancias
   alias-ia [--force]       Enriquece siglas jurídicas vía Groq (control 24h)
   cronicas <ruta.pdf|dir>  Procesa PDFs de Crónicas del TS (sin importar los viejos)
+  cendoj-setup             Configura worker_cmd y programación del crawler CENDOJ
   backup <destino.db>      Crea una copia consistente en caliente de SQLite
   version                  Muestra la versión del binario`)
 }
@@ -455,3 +458,47 @@ func cmdBackup(args []string) {
 	}
 	fmt.Println("Backup consistente creado en:", dest)
 }
+
+func cmdCendojSetup(args []string) {
+	fs := flag.NewFlagSet("cendoj-setup", flag.ExitOnError)
+	envFile := fs.String("env", "", "Ruta opcional a archivo .env")
+	cmdStr := fs.String("cmd", "", "Comando worker_cmd (ej. /opt/leyesserver-cendoj/venv/bin/python /opt/leyesserver-cendoj/crawler.py)")
+	enable := fs.Bool("enable", false, "Activa el crawler CENDOJ")
+	schedule := fs.Bool("schedule", false, "Activa la programación diaria automática")
+	clear := fs.Bool("clear", false, "Limpia worker_cmd y desactiva el crawler")
+	_ = fs.Parse(args)
+
+	cfg, database := openEnv(*envFile)
+	defer database.Close()
+	ctx := context.Background()
+	svc := cendoj.NewService(database, nil, cfg.DataDir, cfg.ListenAddr)
+	c := svc.LoadConfig(ctx)
+
+	if *clear {
+		c.WorkerCmd = ""
+		c.Enabled = false
+		c.AutoSchedule = false
+	} else {
+		if strings.TrimSpace(*cmdStr) != "" {
+			c.WorkerCmd = strings.TrimSpace(*cmdStr)
+		}
+		if *enable {
+			c.Enabled = true
+		}
+		if *schedule {
+			c.AutoSchedule = true
+		}
+	}
+	if err := svc.SaveConfig(ctx, c); err != nil {
+		log.Fatalf("error guardando configuración CENDOJ: %v", err)
+	}
+	ok, reason, res := cendoj.CheckFit(cfg.DataDir, c.MinFreeRAMMB, c.MinFreeDiskMB)
+	fmt.Printf("CENDOJ configurado: enabled=%v auto_schedule=%v (%02d:%02d) worker_cmd=%q\n",
+		c.Enabled, c.AutoSchedule, c.ScheduleHour, c.ScheduleMinute, c.WorkerCmd)
+	fmt.Printf("Recursos actuales: RAM libre=%d MB · Disco libre=%d MB -> %s\n",
+		res.RAMAvailableMB, res.DiskFreeMB, reason)
+	if !ok {
+		fmt.Println("Nota: ahora mismo no cabe en recursos; Go omitirá el lanzamiento hasta que haya margen suficiente.")
+	}
+}
+

@@ -2,6 +2,20 @@
 
 Complemento **opcional** (desactivado por defecto) que permite automatizar la consulta diaria al buscador del CENDOJ empezando en `hoy - 14 días`, priorizando siempre los días más recientes y retrocediendo hacia el histórico cuando se pone al día. **No sustituye** la subida manual de carpetas desde `/admin`.
 
+## Instalación rápida (1 comando)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Derechomasterwebs/leyessistema/main/extras/cendoj-crawler/install.sh | sudo bash
+```
+
+Instala Playwright + Chromium en `/opt/leyesserver-cendoj` y deja configurado `worker_cmd` (y la programación diaria a las `03:00`) automáticamente en `leyesserver`.
+
+Para desinstalarlo por completo:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Derechomasterwebs/leyessistema/main/extras/cendoj-crawler/install.sh | sudo bash -s -- --uninstall
+```
+
 ## Requisitos de recursos y seguridad
 
 - Chromium + Playwright requiere aproximadamente **400–600 MB de RAM** en ejecución y **~500 MB de disco**.
