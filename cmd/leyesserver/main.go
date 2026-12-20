@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Derechomasterwebs/leyessistema/internal/ai"
 	"github.com/Derechomasterwebs/leyessistema/internal/aliasia"
 	"github.com/Derechomasterwebs/leyessistema/internal/auth"
 	"github.com/Derechomasterwebs/leyessistema/internal/boe"
@@ -25,6 +26,7 @@ import (
 	"github.com/Derechomasterwebs/leyessistema/internal/remisiones"
 	"github.com/Derechomasterwebs/leyessistema/internal/search"
 	syncpkg "github.com/Derechomasterwebs/leyessistema/internal/sync"
+	"github.com/Derechomasterwebs/leyessistema/internal/telegram"
 	"github.com/Derechomasterwebs/leyessistema/internal/web"
 )
 
@@ -121,17 +123,21 @@ func cmdServe(args []string) {
 	cronSvc := cronicas.NewService(database, cfg)
 	pdfSvc := pdf.NewService(cfg.WeasyPrintBin, cfg.PDFCacheDir)
 	pushSvc := push.NewService(database, cfg.SiteURL)
+	aiSvc := ai.NewService(database, searchSvc, cfg)
+	tgSvc := telegram.NewService(database, cfg)
 	syncEng.SetOnLawUpdated(func(ctx context.Context, idBoe string) {
 		_ = pushSvc.NotifyLaw(ctx, idBoe)
 	})
 
-	srv, err := web.NewServer(cfg, Version, database, authStore, searchSvc, syncEng, remSvc, aliasSvc, cronSvc, pdfSvc, pushSvc)
+	srv, err := web.NewServer(cfg, Version, database, authStore, searchSvc, syncEng, remSvc, aliasSvc, cronSvc, pdfSvc, pushSvc, aiSvc, tgSvc)
 	if err != nil {
 		log.Fatalf("error iniciando servidor web: %v", err)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	tgSvc.StartBot(ctx)
 
 	if cfg.EnableScheduler && cfg.SyncInterval > 0 {
 		go runScheduler(ctx, cfg, database, authStore, syncEng, remSvc, aliasSvc, pdfSvc)

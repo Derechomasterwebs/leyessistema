@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/Derechomasterwebs/leyessistema/internal/ai"
 	"github.com/Derechomasterwebs/leyessistema/internal/aliasia"
 	"github.com/Derechomasterwebs/leyessistema/internal/auth"
 	"github.com/Derechomasterwebs/leyessistema/internal/boe"
@@ -17,6 +18,7 @@ import (
 	"github.com/Derechomasterwebs/leyessistema/internal/remisiones"
 	"github.com/Derechomasterwebs/leyessistema/internal/search"
 	syncpkg "github.com/Derechomasterwebs/leyessistema/internal/sync"
+	"github.com/Derechomasterwebs/leyessistema/internal/telegram"
 	"github.com/Derechomasterwebs/leyessistema/internal/web"
 )
 
@@ -37,16 +39,19 @@ func TestHandlerRegistersAllRoutesWithoutPanic(t *testing.T) {
 
 	boeClient := boe.NewClient(4)
 	authStore := auth.NewStore(database)
+	searchSvc := search.NewService(database)
 	srv, err := web.NewServer(
 		cfg, "test", database,
 		authStore,
-		search.NewService(database),
+		searchSvc,
 		syncpkg.NewEngine(database, boeClient, cfg),
 		remisiones.NewService(database, boeClient),
 		aliasia.NewService(database, cfg),
 		cronicas.NewService(database, cfg),
 		pdf.NewService("weasyprint", cfg.PDFCacheDir),
 		push.NewService(database, cfg.SiteURL),
+		ai.NewService(database, searchSvc, cfg),
+		telegram.NewService(database, cfg),
 	)
 	if err != nil {
 		t.Fatalf("new server: %v", err)

@@ -11,7 +11,7 @@
 <header class="norma-header">
   <h1 class="norma-title">Panel de Administración — leyesserver</h1>
   <p style="margin:0;color:var(--text-muted);font-size:0.9rem;">
-    Sesión activa hasta <strong>{{.SessionExpires}}</strong> · WeasyPrint PDF: <strong>{{if .PDFReady}}disponible{{else}}no instalado{{end}}</strong> · Groq IA: <strong>{{if .GroqReady}}configurada{{else}}no configurada{{end}}</strong>
+    Sesión activa hasta <strong>{{.SessionExpires}}</strong> · WeasyPrint PDF: <strong>{{if .PDFReady}}disponible{{else}}no instalado{{end}}</strong> · Groq: <strong>{{if .GroqReady}}OK{{else}}no{{end}}</strong> · Gemini: <strong>{{if .GeminiReady}}OK{{else}}no{{end}}</strong> · Telegram Bot: <strong>{{if .TelegramReady}}OK{{else}}no{{end}}</strong>
   </p>
 </header>
 
@@ -62,6 +62,36 @@
       <input type="number" name="groq_daily_limit" class="filter-input" min="1" value="{{.Cfg.GroqDailyLimit}}">
     </label>
     <label style="display:flex;flex-direction:column;gap:4px;font-size:0.84rem;">
+      <strong>Gemini API Key {{if .GeminiReady}}<span class="tag vigente">{{.GeminiMasked}}</span>{{else}}<span class="tag">no configurada</span>{{end}}</strong>
+      <input type="password" name="gemini_api_key" class="filter-input" placeholder="AIzaSy... (vacío = mantener)" autocomplete="off">
+      {{if .GeminiReady}}<span style="font-size:0.78rem;"><input type="checkbox" name="clear_gemini" value="1"> Eliminar clave actual</span>{{end}}
+    </label>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:0.84rem;">
+      <strong>Modelo Gemini</strong>
+      <input type="text" name="gemini_model" class="filter-input" value="{{.Cfg.GeminiModel}}">
+    </label>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:0.84rem;">
+      <strong>Límite diario Chat IA (por usuario)</strong>
+      <input type="number" name="ai_chat_daily_limit" class="filter-input" min="1" value="{{.Cfg.AIChatDailyLimit}}">
+    </label>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:0.84rem;">
+      <strong>Límite diario global Chat IA</strong>
+      <input type="number" name="ai_chat_global_limit" class="filter-input" min="1" value="{{.Cfg.AIChatGlobalLimit}}">
+    </label>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:0.84rem;">
+      <strong>Telegram Bot Token {{if .TelegramReady}}<span class="tag vigente">{{.TelegramMasked}}</span>{{else}}<span class="tag">no configurado</span>{{end}}</strong>
+      <input type="password" name="telegram_bot_token" class="filter-input" placeholder="123456:ABC... (vacío = mantener)" autocomplete="off">
+      {{if .TelegramReady}}<span style="font-size:0.78rem;"><input type="checkbox" name="clear_telegram_token" value="1"> Eliminar token actual</span>{{end}}
+    </label>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:0.84rem;">
+      <strong>Telegram Bot Username (sin @)</strong>
+      <input type="text" name="telegram_bot_username" class="filter-input" value="{{.Cfg.TelegramBotUsername}}" placeholder="mi_leyes_bot">
+    </label>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:0.84rem;">
+      <strong>Telegram ID aprobador principal</strong>
+      <input type="number" name="telegram_root_approver_id" class="filter-input" value="{{.Cfg.TelegramRootApproverID}}" placeholder="Ej. 123456789">
+    </label>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:0.84rem;">
       <strong>URL pública (<code>SITE_URL</code>)</strong>
       <input type="text" name="site_url" class="filter-input" value="{{.Cfg.SiteURL}}">
     </label>
@@ -108,6 +138,93 @@
       <button type="submit" class="nav-pill active">Guardar configuración</button>
     </div>
   </form>
+</div>
+
+<h2>Usuarios Chat IA (Telegram)</h2>
+<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;font-size:0.84rem;">
+  <a href="/admin" class="art-btn">Todos</a>
+  <a href="/admin?ai_status=pending" class="art-btn">Pendientes</a>
+  <a href="/admin?ai_status=approved" class="art-btn">Aprobados</a>
+  <a href="/admin?ai_status=revoked" class="art-btn">Desautorizados</a>
+  <span style="color:var(--text-muted);align-self:center;">Marcar «Aprobador Telegram» solo permite aprobar/rechazar miembros desde el bot (nunca entra a <code>/admin</code>).</span>
+</div>
+<div style="overflow-x:auto;margin-bottom:28px;">
+  <table style="width:100%;border-collapse:collapse;font-size:0.83rem;">
+    <thead>
+      <tr style="text-align:left;border-bottom:1px solid var(--border);">
+        <th style="padding:6px;">Usuario</th>
+        <th style="padding:6px;">ID / IP / Nota</th>
+        <th style="padding:6px;">Estado</th>
+        <th style="padding:6px;">Hoy / Límite</th>
+        <th style="padding:6px;">Rol aprobador</th>
+        <th style="padding:6px;">Acciones</th>
+      </tr>
+    </thead>
+    <tbody>
+      {{range .AIUsers}}
+      <tr style="border-bottom:1px solid var(--border);vertical-align:top;">
+        <td style="padding:6px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            {{if .PhotoURL}}<img src="{{.PhotoURL}}" alt="" style="width:28px;height:28px;border-radius:50%;object-fit:cover;">{{end}}
+            <div>
+              <strong>{{.FirstName}} {{.LastName}}</strong><br>
+              <span style="color:var(--text-muted);">{{if .Username}}@{{.Username}}{{else}}(sin @username){{end}}</span>
+            </div>
+          </div>
+        </td>
+        <td style="padding:6px;">
+          <code>{{.TelegramID}}</code>{{if .LastIP}} · <span>{{.LastIP}}</span>{{end}}<br>
+          {{if .RequestNote}}<span style="color:var(--text-muted);">«{{.RequestNote}}»</span>{{end}}
+        </td>
+        <td style="padding:6px;">
+          <span class="tag {{if eq .Status "approved"}}vigente{{else if or (eq .Status "revoked") (eq .Status "rejected")}}derogada{{end}}">{{.Status}}</span>
+        </td>
+        <td style="padding:6px;">
+          <form method="post" action="/admin/ai/users" style="display:flex;gap:4px;align-items:center;">
+            <input type="hidden" name="telegram_id" value="{{.TelegramID}}">
+            <input type="hidden" name="action" value="set_limit">
+            <span>{{.UsedToday}} /</span>
+            <input type="number" name="daily_limit" value="{{.DailyLimit}}" min="0" max="10000" class="filter-input" style="width:68px;padding:3px 6px;" title="0 = usar límite global">
+            <button type="submit" class="art-btn">OK</button>
+          </form>
+        </td>
+        <td style="padding:6px;">
+          <form method="post" action="/admin/ai/users">
+            <input type="hidden" name="telegram_id" value="{{.TelegramID}}">
+            <input type="hidden" name="action" value="toggle_approver">
+            <input type="hidden" name="is_approver" value="{{if .IsApprover}}0{{else}}1{{end}}">
+            <button type="submit" class="art-btn">{{if .IsApprover}}✅ Aprobador (quitar){{else}}Hacer aprobador{{end}}</button>
+          </form>
+        </td>
+        <td style="padding:6px;display:flex;flex-wrap:wrap;gap:4px;">
+          {{if ne .Status "approved"}}
+          <form method="post" action="/admin/ai/users">
+            <input type="hidden" name="telegram_id" value="{{.TelegramID}}">
+            <input type="hidden" name="action" value="approve">
+            <button type="submit" class="art-btn">Aprobar</button>
+          </form>
+          {{end}}
+          {{if eq .Status "pending"}}
+          <form method="post" action="/admin/ai/users">
+            <input type="hidden" name="telegram_id" value="{{.TelegramID}}">
+            <input type="hidden" name="action" value="reject">
+            <button type="submit" class="art-btn">Rechazar</button>
+          </form>
+          {{end}}
+          {{if eq .Status "approved"}}
+          <form method="post" action="/admin/ai/users" onsubmit="return confirm('¿Desautorizar a este usuario y cerrar sus sesiones?');">
+            <input type="hidden" name="telegram_id" value="{{.TelegramID}}">
+            <input type="hidden" name="action" value="revoke">
+            <button type="submit" class="art-btn" style="color:var(--danger);">Desautorizar</button>
+          </form>
+          {{end}}
+        </td>
+      </tr>
+      {{else}}
+      <tr><td colspan="6" style="padding:10px;color:var(--text-muted);">No hay usuarios de Telegram registrados todavía.</td></tr>
+      {{end}}
+    </tbody>
+  </table>
 </div>
 
 <h2>Últimas ejecuciones (<code>sync_runs</code>)</h2>

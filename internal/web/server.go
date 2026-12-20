@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Derechomasterwebs/leyessistema/internal/ai"
 	"github.com/Derechomasterwebs/leyessistema/internal/aliasia"
 	"github.com/Derechomasterwebs/leyessistema/internal/assets"
 	"github.com/Derechomasterwebs/leyessistema/internal/auth"
@@ -29,6 +30,7 @@ import (
 	"github.com/Derechomasterwebs/leyessistema/internal/remisiones"
 	"github.com/Derechomasterwebs/leyessistema/internal/search"
 	syncpkg "github.com/Derechomasterwebs/leyessistema/internal/sync"
+	"github.com/Derechomasterwebs/leyessistema/internal/telegram"
 	"github.com/Derechomasterwebs/leyessistema/internal/timemachine"
 )
 
@@ -51,6 +53,8 @@ type Server struct {
 	cronicas   *cronicas.Service
 	pdf        *pdf.Service
 	push       *push.Service
+	ai         *ai.Service
+	tg         *telegram.Service
 
 	templates map[string]*template.Template
 	staticFS  http.Handler
@@ -72,6 +76,8 @@ func NewServer(
 	cronSvc *cronicas.Service,
 	pdfSvc *pdf.Service,
 	pushSvc *push.Service,
+	aiSvc *ai.Service,
+	tgSvc *telegram.Service,
 ) (*Server, error) {
 	subStatic, err := fs.Sub(assets.FS, "static")
 	if err != nil {
@@ -103,6 +109,8 @@ func NewServer(
 		cronicas:      cronSvc,
 		pdf:           pdfSvc,
 		push:          pushSvc,
+		ai:            aiSvc,
+		tg:            tgSvc,
 		templates:     tmpls,
 		staticFS:      http.StripPrefix("/static/", http.FileServer(http.FS(subStatic))),
 		loginAttempts: map[string][]time.Time{},
@@ -136,6 +144,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/push/status", s.handlePushStatus)
 	mux.HandleFunc("POST /api/v1/push/subscribe", s.handlePushSubscribe)
 	mux.HandleFunc("POST /api/v1/push/unsubscribe", s.handlePushUnsubscribe)
+	mux.HandleFunc("GET /api/v1/ai/me", s.handleAIMe)
+	mux.HandleFunc("POST /api/v1/ai/auth/telegram", s.handleAITelegramAuth)
+	mux.HandleFunc("POST /api/v1/ai/auth/logout", s.handleAILogout)
+	mux.HandleFunc("POST /api/v1/ai/context", s.handleAIContext)
+	mux.HandleFunc("POST /api/v1/ai/chat", s.handleAIChat)
 	mux.HandleFunc("GET /leyes/", s.handleLegacyMarkdown)
 
 	// Admin (ephemeral CLI token auth)
@@ -145,6 +158,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /admin", s.requireAdmin(s.handleAdminDashboard))
 	mux.HandleFunc("POST /admin/jobs/{job}", s.requireAdmin(s.handleAdminTriggerJob))
 	mux.HandleFunc("POST /admin/config", s.requireAdmin(s.handleAdminSaveConfig))
+	mux.HandleFunc("POST /admin/ai/users", s.requireAdmin(s.handleAdminAIUserAction))
 
 	// SSR pages
 	mux.HandleFunc("GET /novedades", s.handleNovedadesPage)

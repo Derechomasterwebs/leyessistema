@@ -1,0 +1,1144 @@
+(() => {
+  "use strict";
+
+  // Skip on /admin pages to keep admin interface clean.
+  if (window.location.pathname.startsWith("/admin")) return;
+
+  const CHATS_KEY = "lex_ai_chats_v1";
+  const MODE_KEY = "lex_ai_mode_v1";
+  const BYOK_KEY = "lex_ai_byok_v1";
+  const BYOK_SESSION_KEY = "lex_ai_byok_key_sess";
+  const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+
+  const PRESETS = {
+    groq: { label: "Groq (Gratis)", baseUrl: "https://api.groq.com/openai/v1", model: "openai/gpt-oss-120b" },
+    gemini: { label: "Google Gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.5-flash" },
+    openrouter: { label: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", model: "google/gemini-2.0-flash-exp:free" },
+    openai: { label: "OpenAI", baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini" },
+    deepseek: { label: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat" },
+    mistral: { label: "Mistral", baseUrl: "https://api.mistral.ai/v1", model: "mistral-small-latest" },
+    ollama: { label: "Ollama (Local)", baseUrl: "http://localhost:11434/v1", model: "qwen2.5:7b" },
+    custom: { label: "Otro (OpenAI API)", baseUrl: "", model: "" },
+  };
+
+  let state = {
+    open: false,
+    expanded: false,
+    historyOpen: false,
+    settingsOpen: false,
+    sourceMode: localStorage.getItem(MODE_KEY) || "portal", // portal | byok
+    aiMode: "fast", // fast | deep | redactor
+    me: { botConfigured: false, botUsername: "", aiConfigured: false, status: "guest", user: null },
+    chats: loadChats(),
+    activeChatId: null,
+    contextEnabled: true,
+    pageContext: null,
+    attachments: [],
+    generating: false,
+    abortCtrl: null,
+    byokConfig: loadByokConfig(),
+    byokUnlockedKey: sessionStorage.getItem(BYOK_SESSION_KEY) || "",
+    markedReady: false,
+    pdfReady: false,
+  };
+
+  if (state.chats.length > 0) state.activeChatId = state.chats[0].id;
+
+  /* ---------- Utilities ---------- */
+  function esc(str) {
+    return String(str || "").replace(/[&<>"']/g, (m) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+    }[m]));
+  }
+
+  function loadChats() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(CHATS_KEY) || "[]");
+      if (!Array.isArray(raw)) return [];
+      const now = Date.now();
+      const kept = raw.filter((c) => c && c.id && (!c.expiresAt || c.expiresAt > now));
+      if (kept.length !== raw.length) {
+        localStorage.setItem(CHATS_KEY, JSON.stringify(kept));
+      }
+      return kept;
+    } catch {
+      return [];
+    }
+  }
+
+  function saveChats() {
+    try {
+      localStorage.setItem(CHATS_KEY, JSON.stringify(state.chats));
+    } catch {
+      // Storage quota safeguard: drop oldest chat if full.
+      if (state.chats.length > 1) {
+        state.chats.pop();
+        try { localStorage.setItem(CHATS_KEY, JSON.stringify(state.chats)); } catch {}
+      }
+    }
+  }
+
+  function daysLeft(chat) {
+    const exp = chat.expiresAt || (Date.now() + THIRTY_DAYS_MS);
+    return Math.max(0, Math.ceil((exp - Date.now()) / (24 * 60 * 60 * 1000)));
+  }
+
+  function getActiveChat(create = false) {
+    let c = state.chats.find((x) => x.id === state.activeChatId);
+    if (!c && create) {
+      c = {
+        id: "chat_" + Date.now(),
+        title: "Nueva consulta",
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        expiresAt: Date.now() + THIRTY_DAYS_MS,
+        messages: [],
+      };
+      state.chats.unshift(c);
+      state.activeChatId = c.id;
+      saveChats();
+    }
+    return c;
+  }
+
+  function loadByokConfig() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(BYOK_KEY) || "null");
+      if (raw && raw.provider) return raw;
+    } catch {}
+    return {
+      provider: "groq",
+      baseUrl: PRESETS.groq.baseUrl,
+      model: PRESETS.groq.model,
+      encryptedKey: null, // { salt, iv, data } base64 AES-GCM
+      storageMode: "encrypted", // encrypted | session
+    };
+  }
+
+  function saveByokConfig() {
+    localStorage.setItem(BYOK_KEY, JSON.stringify(state.byokConfig));
+  }
+
+  /* ---------- Web Crypto AES-GCM for BYOK API Key ---------- */
+  function bufToB64(buf) {
+    return btoa(String.fromCharCode(...new Uint8Array(buf)));
+  }
+  function b64ToBuf(b64) {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  async function deriveAesKey(passphrase, saltBytes) {
+    const enc = new TextEncoder();
+    const mat = await crypto.subtle.importKey("raw", enc.encode(passphrase), "PBKDF2", false, ["deriveKey"]);
+    return crypto.subtle.deriveKey(
+      { name: "PBKDF2", salt: saltBytes, iterations: 100000, hash: "SHA-256" },
+      mat,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"]
+    );
+  }
+  async function encryptSecret(plain, passphrase) {
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const key = await deriveAesKey(passphrase, salt);
+    const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(plain));
+    return { salt: bufToB64(salt), iv: bufToB64(iv), data: bufToB64(cipher) };
+  }
+  async function decryptSecret(encObj, passphrase) {
+    const key = await deriveAesKey(passphrase, b64ToBuf(encObj.salt));
+    const plain = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: b64ToBuf(encObj.iv) },
+      key,
+      b64ToBuf(encObj.data)
+    );
+    return new TextDecoder().decode(plain);
+  }
+
+  /* ---------- Lazy External Libraries ---------- */
+  function loadScriptOnce(src) {
+    return new Promise((resolve, reject) => {
+      if (document.querySelector(`script[src="${src}"]`)) return resolve();
+      const s = document.createElement("script");
+      s.src = src;
+      s.async = true;
+      s.onload = resolve;
+      s.onerror = () => reject(new Error("No se pudo cargar " + src));
+      document.head.appendChild(s);
+    });
+  }
+  async function ensureMarked() {
+    if (window.marked) return true;
+    try {
+      await loadScriptOnce("https://cdn.jsdelivr.net/npm/marked/marked.min.js");
+      state.markedReady = true;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  async function ensurePdfJs() {
+    if (window.pdfjsLib) return window.pdfjsLib;
+    await loadScriptOnce("https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js");
+    if (window.pdfjsLib) {
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc =
+        "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
+      return window.pdfjsLib;
+    }
+    throw new Error("PDF.js no disponible");
+  }
+
+  const SAFE_TAGS = new Set([
+    "P", "BR", "STRONG", "B", "EM", "I", "U", "S", "DEL", "CODE", "PRE",
+    "BLOCKQUOTE", "UL", "OL", "LI", "H1", "H2", "H3", "H4", "H5", "H6",
+    "TABLE", "THEAD", "TBODY", "TR", "TH", "TD", "HR", "A", "SPAN",
+  ]);
+
+  function safeHref(raw) {
+    const u = String(raw || "").trim();
+    if (u.startsWith("/") && !u.startsWith("//")) return u;
+    if (/^https?:\/\//i.test(u)) return u;
+    return "";
+  }
+
+  function sanitizeHtml(dirtyHtml) {
+    const doc = new DOMParser().parseFromString(String(dirtyHtml || ""), "text/html");
+    const walk = (node) => {
+      const children = Array.from(node.childNodes);
+      for (const child of children) {
+        if (child.nodeType === Node.TEXT_NODE) continue;
+        if (child.nodeType !== Node.ELEMENT_NODE) {
+          node.removeChild(child);
+          continue;
+        }
+        if (!SAFE_TAGS.has(child.tagName)) {
+          // Drop dangerous containers entirely; unwrap harmless unknown tags.
+          if (/^(SCRIPT|STYLE|IFRAME|OBJECT|EMBED|SVG|MATH|FORM|INPUT|BUTTON|TEXTAREA|LINK|META)$/i.test(child.tagName)) {
+            node.removeChild(child);
+          } else {
+            walk(child);
+            while (child.firstChild) node.insertBefore(child.firstChild, child);
+            node.removeChild(child);
+          }
+          continue;
+        }
+        // Strip all attributes except safe href on <a>.
+        const attrs = Array.from(child.attributes);
+        for (const attr of attrs) {
+          if (child.tagName === "A" && attr.name.toLowerCase() === "href") {
+            const clean = safeHref(attr.value);
+            if (clean) {
+              child.setAttribute("href", clean);
+              if (/^https?:\/\//i.test(clean)) {
+                child.setAttribute("target", "_blank");
+                child.setAttribute("rel", "noopener noreferrer");
+              }
+            } else {
+              child.removeAttribute("href");
+            }
+          } else {
+            child.removeAttribute(attr.name);
+          }
+        }
+        walk(child);
+      }
+    };
+    walk(doc.body);
+    return doc.body.innerHTML;
+  }
+
+  function renderMarkdown(md) {
+    if (window.marked && typeof window.marked.parse === "function") {
+      return sanitizeHtml(window.marked.parse(String(md || "")));
+    }
+    return esc(md).replace(/\n/g, "<br>");
+  }
+
+  /* ---------- Page Context Detection ---------- */
+  function detectPageContext() {
+    const path = window.location.pathname;
+    const params = new URLSearchParams(window.location.search);
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+    const dateInput = document.getElementById("case-date-input");
+    const ambitoSel = document.getElementById("ambito-select");
+    const selText = (window.getSelection && window.getSelection().toString() || "").trim().slice(0, 1800);
+
+    const ctx = {
+      pageType: "home",
+      idBoe: "",
+      bloque: "",
+      artSlug: "",
+      fecha: (dateInput && dateInput.value) || params.get("fecha") || "",
+      ambito: (ambitoSel && ambitoSel.value) || params.get("ambito") || "",
+      query: params.get("q") || "",
+      sentenciaId: "",
+      selectedText: selText,
+      url: path + window.location.search + window.location.hash,
+    };
+
+    const mLaw = path.match(/^\/l\/(BOE-[A-Z]-\d{4}-\d+)(?:\/([a-z0-9-]+))?/i);
+    const mSent = path.match(/^\/sentencias\/([^/]+)/i);
+    if (mLaw) {
+      ctx.pageType = "norma";
+      ctx.idBoe = mLaw[1].toUpperCase();
+      ctx.bloque = mLaw[2] || "title1";
+      const hashArt = hashParams.get("art");
+      if (hashArt) {
+        ctx.artSlug = hashArt;
+      } else {
+        const focused = document.querySelector(".articulo-card.focused");
+        if (focused && focused.id) {
+          ctx.artSlug = focused.id;
+        }
+      }
+    } else if (path === "/buscar") {
+      ctx.pageType = "search";
+    } else if (path === "/novedades") {
+      ctx.pageType = "novedades";
+    } else if (path === "/tablon") {
+      ctx.pageType = "tablon";
+    } else if (mSent) {
+      ctx.pageType = "sentencia";
+      ctx.sentenciaId = decodeURIComponent(mSent[1]);
+    }
+    return ctx;
+  }
+
+  function contextLabel(ctx) {
+    if (!ctx) return "";
+    if (ctx.selectedText) return `Texto seleccionado (${ctx.selectedText.slice(0, 28)}…)`;
+    if (ctx.pageType === "norma") {
+      let s = ctx.idBoe;
+      if (ctx.artSlug) s += ` · ${ctx.artSlug.replace(/^art-/, "Art. ")}`;
+      if (ctx.fecha) s += ` · ${ctx.fecha}`;
+      return s;
+    }
+    if (ctx.pageType === "search" && ctx.query) return `Búsqueda: ${ctx.query.slice(0, 28)}`;
+    if (ctx.pageType === "novedades") return "Novedades BOE";
+    if (ctx.pageType === "tablon") return "Tablón de cambios";
+    if (ctx.pageType === "sentencia") return `Sentencia ${ctx.sentenciaId}`;
+    return "";
+  }
+
+  /* ---------- Build DOM ---------- */
+  const fab = document.createElement("button");
+  fab.id = "btn-ai-fab";
+  fab.type = "button";
+  fab.setAttribute("aria-label", "Abrir asistente jurídico IA");
+  fab.innerHTML = `<span>✨</span><span>Asistente IA</span>`;
+
+  const panel = document.createElement("aside");
+  panel.id = "ai-panel";
+  panel.setAttribute("aria-label", "Asistente jurídico IA");
+  panel.innerHTML = `
+    <div class="ai-header">
+      <div class="ai-title">⚖️ Asistente IA <span class="ai-badge" id="ai-status-badge">BOE</span></div>
+      <button type="button" class="ai-icon-btn" id="ai-btn-history" title="Historial (30 días prorrogables)">🗂️</button>
+      <button type="button" class="ai-icon-btn" id="ai-btn-settings" title="Configuración API / Privacidad">⚙️</button>
+      <button type="button" class="ai-icon-btn" id="ai-btn-expand" title="Ampliar o reducir">⛶</button>
+      <button type="button" class="ai-icon-btn" id="ai-btn-close" title="Cerrar">✕</button>
+    </div>
+    <div class="ai-subbar">
+      <div class="ai-mode-tabs">
+        <button type="button" class="ai-mode-tab" data-src="portal">Portal (TG)</button>
+        <button type="button" class="ai-mode-tab" data-src="byok">Mi API</button>
+      </div>
+      <select id="ai-profile-select" title="Perfil de respuesta">
+        <option value="fast">⚡ Rápido</option>
+        <option value="deep">🧠 Profundo</option>
+        <option value="redactor">📝 Redactor</option>
+      </select>
+      <span class="ai-quota" id="ai-quota-label"></span>
+    </div>
+    <div class="ai-body">
+      <div class="ai-history" id="ai-history">
+        <button type="button" class="ai-icon-btn active" id="ai-btn-new-chat">+ Nueva consulta</button>
+        <input type="search" id="ai-history-search" placeholder="Filtrar historial..." style="padding:5px 7px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);font-size:0.76rem;">
+        <div class="ai-history-list" id="ai-history-list"></div>
+      </div>
+      <div class="ai-main" id="ai-main">
+        <div class="ai-drop-overlay" id="ai-drop-overlay">📎 Suelta aquí imágenes, PDFs o texto</div>
+        <div class="ai-messages" id="ai-messages"></div>
+        <div class="ai-input-wrap">
+          <div id="ai-ctx-row"></div>
+          <div class="ai-att-bar" id="ai-att-bar" style="display:none;"></div>
+          <div class="ai-input-row">
+            <input type="file" id="ai-file-input" multiple accept="image/*,.pdf,.txt,.md,.csv,.json,.xml,.log" hidden>
+            <button type="button" class="ai-icon-btn" id="ai-btn-attach" title="Adjuntar PDF, imagen o texto">📎</button>
+            <textarea id="ai-input" rows="1" placeholder="Pregunta sobre esta ley, cita un artículo (ej. 138 cp) o adjunta un PDF..."></textarea>
+            <button type="button" class="ai-send-btn" id="ai-btn-send">Enviar</button>
+          </div>
+          <div class="ai-foot-note">
+            <span>Historial local: 30 días prorrogables</span>
+            <span>Verifica siempre en el BOE</span>
+          </div>
+        </div>
+        <div class="ai-settings-overlay" id="ai-settings"></div>
+      </div>
+    </div>
+  `;
+
+  document.body.appendChild(fab);
+  document.body.appendChild(panel);
+
+  const $ = (id) => document.getElementById(id);
+
+  /* ---------- API Helpers ---------- */
+  async function fetchMe() {
+    try {
+      const r = await fetch("/api/v1/ai/me", { credentials: "same-origin" });
+      if (r.ok) state.me = await r.json();
+    } catch {}
+    renderSubbar();
+    renderMessages();
+  }
+
+  function renderSubbar() {
+    panel.querySelectorAll(".ai-mode-tab").forEach((b) => {
+      b.classList.toggle("active", b.dataset.src === state.sourceMode);
+    });
+    const badge = $("ai-status-badge");
+    const quota = $("ai-quota-label");
+    if (state.sourceMode === "portal") {
+      if (state.me.status === "approved" && state.me.user) {
+        badge.textContent = state.me.user.username ? "@" + state.me.user.username : "Autorizado";
+        quota.textContent = `${state.me.user.usedToday}/${state.me.user.dailyLimit} hoy`;
+      } else if (state.me.status === "pending") {
+        badge.textContent = "Pendiente";
+        quota.textContent = "";
+      } else {
+        badge.textContent = "Telegram";
+        quota.textContent = "";
+      }
+    } else {
+      badge.textContent = "BYOK Local";
+      quota.textContent = state.byokConfig.model || "sin modelo";
+    }
+  }
+
+  function renderContextChip() {
+    const row = $("ai-ctx-row");
+    const lbl = state.contextEnabled ? contextLabel(state.pageContext) : "";
+    if (!lbl) {
+      row.innerHTML = "";
+      return;
+    }
+    row.innerHTML = `<div class="ai-ctx-chip"><span>📍 ${esc(lbl)}</span><button type="button" class="ai-mini-btn" id="ai-ctx-clear" title="Preguntar sin contexto de pantalla">✕</button></div>`;
+    $("ai-ctx-clear").onclick = () => {
+      state.contextEnabled = false;
+      renderContextChip();
+    };
+  }
+
+  function renderHistory() {
+    const q = ($("ai-history-search").value || "").toLowerCase().trim();
+    const list = $("ai-history-list");
+    const items = state.chats.filter((c) => !q || (c.title || "").toLowerCase().includes(q));
+    if (!items.length) {
+      list.innerHTML = `<div style="font-size:0.74rem;color:var(--text-muted);padding:6px;">Sin conversaciones guardadas.</div>`;
+      return;
+    }
+    list.innerHTML = items.map((c) => {
+      const left = daysLeft(c);
+      return `
+        <div class="ai-history-item ${c.id === state.activeChatId ? "active" : ""}" data-cid="${esc(c.id)}">
+          <div class="ai-history-item-top">
+            <span class="ai-history-item-title" title="${esc(c.title)}">${esc(c.title)}</span>
+            <button type="button" class="ai-mini-btn danger" data-del="${esc(c.id)}" title="Eliminar">✕</button>
+          </div>
+          <div class="ai-history-item-meta">
+            <span>⏳ ${left}d</span>
+            <span style="display:flex;gap:3px;">
+              <button type="button" class="ai-mini-btn" data-ext="${esc(c.id)}" title="Prorrogar 30 días más">+30d</button>
+              <button type="button" class="ai-mini-btn" data-exp="${esc(c.id)}" title="Exportar Markdown">↓</button>
+            </span>
+          </div>
+        </div>
+      `;
+    }).join("");
+
+    list.querySelectorAll(".ai-history-item").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        if (e.target.closest("button")) return;
+        state.activeChatId = el.dataset.cid;
+        state.historyOpen = false;
+        $("ai-history").classList.remove("open");
+        renderHistory();
+        renderMessages();
+      });
+    });
+    list.querySelectorAll("[data-del]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const id = btn.dataset.del;
+        state.chats = state.chats.filter((c) => c.id !== id);
+        if (state.activeChatId === id) state.activeChatId = state.chats[0]?.id || null;
+        saveChats();
+        renderHistory();
+        renderMessages();
+      });
+    });
+    list.querySelectorAll("[data-ext]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const c = state.chats.find((x) => x.id === btn.dataset.ext);
+        if (c) {
+          c.expiresAt = Math.max(Date.now(), c.expiresAt || Date.now()) + THIRTY_DAYS_MS;
+          saveChats();
+          renderHistory();
+        }
+      });
+    });
+    list.querySelectorAll("[data-exp]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const c = state.chats.find((x) => x.id === btn.dataset.exp);
+        if (!c) return;
+        const md = c.messages.map((m) => `### ${m.role === "user" ? "Usuario" : "Asistente IA"}\n\n${m.content}`).join("\n\n---\n\n");
+        const blob = new Blob([`# ${c.title}\n\n${md}\n`], { type: "text/markdown;charset=utf-8" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = `${(c.title || "consulta").replace(/[^a-z0-9_-]+/gi, "_")}.md`;
+        a.click();
+        URL.revokeObjectURL(a.href);
+      });
+    });
+  }
+
+  function renderTelegramLoginCard(container) {
+    const bot = state.me.botUsername;
+    const status = state.me.status;
+    if (status === "pending") {
+      container.innerHTML = `
+        <div class="ai-auth-box">
+          <strong>⏳ Solicitud pendiente de aprobación</strong>
+          <p style="margin:0;color:var(--text-muted);">Tu perfil de Telegram ya se ha enviado a los aprobadores. Te avisaremos por Telegram cuando te aprueben.</p>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="ai-icon-btn" id="ai-btn-refresh-me">↻ Comprobar estado</button>
+            <button type="button" class="ai-icon-btn" id="ai-btn-tg-logout">Cerrar sesión</button>
+          </div>
+          <p style="margin:0;font-size:0.75rem;color:var(--text-muted);">¿Tienes tu propia clave? Cambia a la pestaña <strong>Mi API</strong> arriba sin esperar.</p>
+        </div>`;
+      $("ai-btn-refresh-me").onclick = fetchMe;
+      $("ai-btn-tg-logout").onclick = logoutTelegram;
+      return;
+    }
+    if (status === "rejected" || status === "revoked") {
+      container.innerHTML = `
+        <div class="ai-auth-box">
+          <strong>🚫 Acceso ${status === "revoked" ? "desautorizado" : "rechazado"}</strong>
+          <p style="margin:0;color:var(--text-muted);">Puedes usar tu propia API Key en la pestaña <strong>Mi API</strong> (cifrada en local, sin registro).</p>
+          <button type="button" class="ai-icon-btn" id="ai-btn-tg-logout">Cerrar sesión</button>
+        </div>`;
+      $("ai-btn-tg-logout").onclick = logoutTelegram;
+      return;
+    }
+    if (!state.me.botConfigured || !bot) {
+      container.innerHTML = `
+        <div class="ai-auth-box">
+          <strong>🔑 Portal IA pendiente de configurar</strong>
+          <p style="margin:0;color:var(--text-muted);">Configura el bot de Telegram y las claves Groq/Gemini en <code>/admin</code>, o usa ahora mismo tu propia clave en la pestaña <strong>Mi API</strong>.</p>
+        </div>`;
+      return;
+    }
+    container.innerHTML = `
+      <div class="ai-auth-box">
+        <strong>Acceso con invitación (Telegram)</strong>
+        <p style="margin:0;color:var(--text-muted);">Para usar las cuotas compartidas del portal, identifícate con Telegram. Los aprobadores verán tu nombre, @usuario, ID y nota opcional.</p>
+        <input type="text" id="ai-tg-note" placeholder="Nota opcional (ej. soy compañero de despacho / curso...)" style="padding:7px 9px;border:1px solid var(--border);border-radius:7px;background:var(--surface);color:var(--text);font-size:0.8rem;">
+        <div id="ai-tg-widget-mount"></div>
+        <p style="margin:0;font-size:0.74rem;color:var(--text-muted);">Sin registro: pulsa <strong>Mi API</strong> arriba para usar tu propia clave cifrada en local.</p>
+      </div>`;
+
+    window.__lexOnTelegramAuth = async (user) => {
+      const noteEl = $("ai-tg-note");
+      const payload = { ...user, request_note: noteEl ? noteEl.value.trim() : "" };
+      try {
+        const resp = await fetch("/api/v1/ai/auth/telegram", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify(payload),
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || "Error de autenticación");
+        await fetchMe();
+      } catch (err) {
+        alert("No se pudo validar Telegram: " + err.message);
+      }
+    };
+    const mount = $("ai-tg-widget-mount");
+    const s = document.createElement("script");
+    s.async = true;
+    s.src = "https://telegram.org/js/telegram-widget.js?22";
+    s.setAttribute("data-telegram-login", bot);
+    s.setAttribute("data-size", "medium");
+    s.setAttribute("data-radius", "8");
+    s.setAttribute("data-onauth", "__lexOnTelegramAuth(user)");
+    s.setAttribute("data-request-access", "write");
+    mount.appendChild(s);
+  }
+
+  async function logoutTelegram() {
+    await fetch("/api/v1/ai/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
+    await fetchMe();
+  }
+
+  function renderMessages() {
+    const box = $("ai-messages");
+    if (state.sourceMode === "portal" && state.me.status !== "approved") {
+      renderTelegramLoginCard(box);
+      return;
+    }
+
+    const chat = getActiveChat(false);
+    if (!chat || !chat.messages.length) {
+      const lbl = contextLabel(state.pageContext);
+      const chips = lbl
+        ? [
+            `Resume y explica lo que estoy viendo (${lbl})`,
+            `¿Qué plazos, excepciones o concordancias clave tiene?`,
+            `¿Ha tenido reformas recientes o jurisprudencia aplicable?`,
+          ]
+        : [
+            `¿Qué regula el artículo 138 del Código Penal?`,
+            `¿Cuáles son las novedades legislativas recientes?`,
+            `Busca jurisprudencia o sentencias sobre prescripción hipotecaria`,
+          ];
+      box.innerHTML = `
+        <div class="ai-welcome">
+          <h3>¿Qué consultamos hoy?</h3>
+          <p>Conectado directamente a la base de datos consolidada del BOE, concordancias, Crónicas TS y sentencias.</p>
+          <div class="ai-chips">
+            ${chips.map((t) => `<button type="button" class="ai-chip" data-chip="${esc(t)}">${esc(t)}</button>`).join("")}
+          </div>
+        </div>`;
+      box.querySelectorAll("[data-chip]").forEach((b) => {
+        b.onclick = () => {
+          $("ai-input").value = b.dataset.chip;
+          $("ai-input").focus();
+        };
+      });
+      return;
+    }
+
+    box.innerHTML = "";
+    chat.messages.forEach((m, idx) => {
+      const el = document.createElement("div");
+      el.className = `ai-msg ${m.role}`;
+      const bubble = document.createElement("div");
+      bubble.className = "ai-msg-bubble";
+
+      if (m.role === "user") {
+        let html = "";
+        if (m.attachments && m.attachments.length) {
+          html += `<div style="font-size:0.74rem;opacity:0.9;margin-bottom:4px;">${m.attachments.map((a) => `📎 ${esc(a.name)}`).join(" · ")}</div>`;
+        }
+        html += esc(m.content).replace(/\n/g, "<br>");
+        bubble.innerHTML = html;
+      } else {
+        let traceHtml = "";
+        if (m.traces && m.traces.length) {
+          traceHtml = `<div class="ai-traces">${m.traces.map((t) => `<div>${esc(t)}</div>`).join("")}</div>`;
+        }
+        let srcHtml = "";
+        if (m.sources && m.sources.length) {
+          srcHtml = `<div class="ai-sources">${m.sources
+            .map((s) => {
+              const href = safeHref(s.url);
+              if (!href) return "";
+              return `<a class="ai-source-pill" href="${esc(href)}" title="${esc(s.label)}">${esc(s.label)}</a>`;
+            })
+            .join("")}</div>`;
+        }
+        bubble.innerHTML = `${traceHtml}<div class="ai-md">${renderMarkdown(m.content)}</div>${srcHtml}`;
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "ai-msg-actions";
+      if (m.role === "user") {
+        actions.innerHTML = `
+          <button type="button" class="ai-mini-btn" data-act="edit">✏️ Editar</button>
+          <button type="button" class="ai-mini-btn" data-act="rewind">⏪ Volver</button>
+          <button type="button" class="ai-mini-btn" data-act="copy">📋 Copiar</button>`;
+        actions.querySelector('[data-act="edit"]').onclick = () => {
+          if (state.generating) return;
+          const next = prompt("Editar mensaje:", m.content);
+          if (!next || !next.trim()) return;
+          chat.messages = chat.messages.slice(0, idx);
+          saveChats();
+          sendMessage(next.trim(), []);
+        };
+        actions.querySelector('[data-act="rewind"]').onclick = () => {
+          if (state.generating) return;
+          chat.messages = chat.messages.slice(0, idx);
+          saveChats();
+          $("ai-input").value = m.content;
+          renderMessages();
+        };
+        actions.querySelector('[data-act="copy"]').onclick = () => navigator.clipboard?.writeText(m.content);
+      } else {
+        actions.innerHTML = `
+          <button type="button" class="ai-mini-btn" data-act="copy-txt">📄 Texto</button>
+          <button type="button" class="ai-mini-btn" data-act="copy-md">📝 Markdown</button>
+          <button type="button" class="ai-mini-btn" data-act="regen">🔄 Regenerar</button>`;
+        actions.querySelector('[data-act="copy-txt"]').onclick = () => {
+          const txt = bubble.querySelector(".ai-md")?.innerText || m.content;
+          navigator.clipboard?.writeText(txt);
+        };
+        actions.querySelector('[data-act="copy-md"]').onclick = () => navigator.clipboard?.writeText(m.content);
+        actions.querySelector('[data-act="regen"]').onclick = () => {
+          if (state.generating) return;
+          let uIdx = idx - 1;
+          while (uIdx >= 0 && chat.messages[uIdx].role !== "user") uIdx--;
+          if (uIdx < 0) return;
+          const promptTxt = chat.messages[uIdx].content;
+          chat.messages = chat.messages.slice(0, uIdx);
+          saveChats();
+          sendMessage(promptTxt, []);
+        };
+      }
+
+      el.appendChild(bubble);
+      el.appendChild(actions);
+      box.appendChild(el);
+    });
+    box.scrollTop = box.scrollHeight;
+  }
+
+  /* ---------- Settings Overlay (BYOK + Telegram Account) ---------- */
+  function renderSettings() {
+    const ov = $("ai-settings");
+    const cfg = state.byokConfig;
+    ov.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <strong>⚙️ Ajustes del Asistente IA</strong>
+        <button type="button" class="ai-icon-btn" id="ai-set-close">✕</button>
+      </div>
+      ${state.me.user ? `
+      <div class="ai-auth-box">
+        <div><strong>Sesión Telegram:</strong> ${esc(state.me.user.firstName)} ${state.me.user.username ? `(@${esc(state.me.user.username)})` : ""} · Estado: <code>${esc(state.me.status)}</code></div>
+        <button type="button" class="ai-icon-btn" id="ai-set-tg-logout">Cerrar sesión Telegram</button>
+      </div>` : ""}
+      <div class="ai-auth-box">
+        <strong>🔑 Tu propia API (BYOK · sin registro)</strong>
+        <p style="margin:0;color:var(--text-muted);font-size:0.76rem;">Tu clave <strong>nunca se envía a este servidor</strong>. Se cifra en local con AES-GCM (contraseña opcional) o se guarda solo durante esta sesión.</p>
+        <label>Proveedor
+          <select id="ai-byok-provider">
+            ${Object.entries(PRESETS).map(([k, v]) => `<option value="${k}" ${cfg.provider === k ? "selected" : ""}>${esc(v.label)}</option>`).join("")}
+          </select>
+        </label>
+        <label>Endpoint Base URL (OpenAI-compatible)
+          <input type="text" id="ai-byok-url" value="${esc(cfg.baseUrl || "")}" placeholder="https://api.groq.com/openai/v1">
+        </label>
+        <label>Modelo
+          <div style="display:flex;gap:5px;">
+            <input type="text" id="ai-byok-model" value="${esc(cfg.model || "")}" style="flex:1;" placeholder="openai/gpt-oss-120b">
+            <button type="button" class="ai-icon-btn" id="ai-byok-fetch">🔎 Listar</button>
+          </div>
+          <datalist id="ai-byok-models-list"></datalist>
+        </label>
+        <label>Tu API Key (vacío = mantener)
+          <input type="password" id="ai-byok-key" placeholder="${cfg.encryptedKey ? "Clave cifrada guardada" : "Pega tu clave (gsk_..., AIzaSy..., sk-...)"}" autocomplete="off">
+        </label>
+        <label>Contraseña local para cifrar/desbloquear (AES-GCM)
+          <input type="password" id="ai-byok-pass" placeholder="Opcional si eliges 'solo esta sesión'" autocomplete="off">
+        </label>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="ai-icon-btn active" id="ai-byok-save">💾 Guardar y cifrar</button>
+          ${cfg.encryptedKey ? `<button type="button" class="ai-icon-btn" id="ai-byok-unlock">🔓 Desbloquear</button>` : ""}
+          <button type="button" class="ai-icon-btn" id="ai-byok-wipe" style="color:var(--danger);">🗑️ Borrar clave y chats</button>
+        </div>
+        <div id="ai-byok-msg" style="font-size:0.75rem;color:var(--text-muted);"></div>
+      </div>
+    `;
+    $("ai-byok-model").setAttribute("list", "ai-byok-models-list");
+    $("ai-set-close").onclick = () => {
+      state.settingsOpen = false;
+      ov.classList.remove("open");
+    };
+    if ($("ai-set-tg-logout")) $("ai-set-tg-logout").onclick = async () => { await logoutTelegram(); renderSettings(); };
+
+    $("ai-byok-provider").onchange = (e) => {
+      const p = PRESETS[e.target.value];
+      if (p) {
+        $("ai-byok-url").value = p.baseUrl;
+        $("ai-byok-model").value = p.model;
+      }
+    };
+    $("ai-byok-fetch").onclick = async () => {
+      const base = $("ai-byok-url").value.trim().replace(/\/+$/, "").replace(/\/chat\/completions$/i, "");
+      const key = $("ai-byok-key").value.trim() || state.byokUnlockedKey;
+      if (!base) return;
+      try {
+        const headers = key ? { Authorization: "Bearer " + key } : {};
+        const r = await fetch(base + "/models", { headers });
+        const d = await r.json();
+        const ids = (d.data || d.models || []).map((x) => x.id || x.name || x).filter(Boolean).sort();
+        $("ai-byok-models-list").innerHTML = ids.map((id) => `<option value="${esc(id)}"></option>`).join("");
+        $("ai-byok-msg").textContent = `✅ ${ids.length} modelos encontrados.`;
+      } catch (err) {
+        $("ai-byok-msg").textContent = "Error listando modelos: " + err.message;
+      }
+    };
+    $("ai-byok-save").onclick = async () => {
+      const key = $("ai-byok-key").value.trim();
+      const pass = $("ai-byok-pass").value;
+      const rawUrl = $("ai-byok-url").value.trim();
+      if (rawUrl && !/^https:\/\//i.test(rawUrl) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(rawUrl)) {
+        $("ai-byok-msg").textContent = "⚠️ Por seguridad, usa HTTPS (o http://localhost para modelos locales).";
+        return;
+      }
+      state.byokConfig.provider = $("ai-byok-provider").value;
+      state.byokConfig.baseUrl = rawUrl;
+      state.byokConfig.model = $("ai-byok-model").value.trim();
+
+      if (key) {
+        state.byokUnlockedKey = key;
+        sessionStorage.setItem(BYOK_SESSION_KEY, key);
+        if (pass) {
+          state.byokConfig.encryptedKey = await encryptSecret(key, pass);
+          state.byokConfig.storageMode = "encrypted";
+          $("ai-byok-msg").textContent = "✅ Clave cifrada con AES-GCM en tu navegador.";
+        } else {
+          state.byokConfig.storageMode = "session";
+          $("ai-byok-msg").textContent = "✅ Guardada solo para esta sesión (se borra al cerrar la pestaña).";
+        }
+      } else {
+        $("ai-byok-msg").textContent = "✅ Configuración actualizada.";
+      }
+      saveByokConfig();
+      renderSubbar();
+    };
+    if ($("ai-byok-unlock")) {
+      $("ai-byok-unlock").onclick = async () => {
+        const pass = $("ai-byok-pass").value;
+        try {
+          const plain = await decryptSecret(state.byokConfig.encryptedKey, pass);
+          state.byokUnlockedKey = plain;
+          sessionStorage.setItem(BYOK_SESSION_KEY, plain);
+          $("ai-byok-msg").textContent = "🔓 Clave desbloqueada para esta sesión.";
+        } catch {
+          $("ai-byok-msg").textContent = "❌ Contraseña incorrecta.";
+        }
+      };
+    }
+    $("ai-byok-wipe").onclick = () => {
+      if (!confirm("¿Borrar tu clave BYOK y todo el historial de chats local?")) return;
+      localStorage.removeItem(BYOK_KEY);
+      localStorage.removeItem(CHATS_KEY);
+      sessionStorage.removeItem(BYOK_SESSION_KEY);
+      state.byokUnlockedKey = "";
+      state.byokConfig = loadByokConfig();
+      state.chats = [];
+      state.activeChatId = null;
+      renderHistory();
+      renderMessages();
+      renderSettings();
+    };
+  }
+
+  /* ---------- Attachments (PDF / Images / Text) ---------- */
+  function renderAttBar() {
+    const bar = $("ai-att-bar");
+    if (!state.attachments.length) {
+      bar.style.display = "none";
+      bar.innerHTML = "";
+      return;
+    }
+    bar.style.display = "flex";
+    bar.innerHTML = state.attachments.map((a) => `
+      <span class="ai-att-chip">${a.kind === "image" ? "🖼️" : a.kind === "pdf" ? "📄" : "📝"} ${esc(a.name)}
+        <button type="button" class="ai-mini-btn" data-att-del="${esc(a.id)}">✕</button>
+      </span>`).join("");
+    bar.querySelectorAll("[data-att-del]").forEach((b) => {
+      b.onclick = () => {
+        state.attachments = state.attachments.filter((x) => x.id !== b.dataset.attDel);
+        renderAttBar();
+      };
+    });
+  }
+
+  async function addFiles(fileList) {
+    for (const file of Array.from(fileList || [])) {
+      if (state.attachments.length >= 5) break;
+      const id = "a_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
+      const isImg = /^image\//i.test(file.type) || /\.(png|jpe?g|webp|gif)$/i.test(file.name);
+      const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
+      try {
+        if (isImg) {
+          const dataUrl = await new Promise((res, rej) => {
+            const fr = new FileReader();
+            fr.onerror = rej;
+            fr.onload = () => res(fr.result);
+            fr.readAsDataURL(file);
+          });
+          state.attachments.push({ id, name: file.name, kind: "image", dataUrl });
+        } else if (isPdf) {
+          const pdfjs = await ensurePdfJs();
+          const buf = await file.arrayBuffer();
+          const pdf = await pdfjs.getDocument({ data: buf }).promise;
+          const chunks = [];
+          const maxP = Math.min(pdf.numPages, 40);
+          for (let p = 1; p <= maxP; p++) {
+            const page = await pdf.getPage(p);
+            const c = await page.getTextContent();
+            chunks.push(`[Pág. ${p}] ` + c.items.map((it) => it.str).join(" "));
+          }
+          state.attachments.push({ id, name: file.name, kind: "pdf", pages: pdf.numPages, text: chunks.join("\n\n").slice(0, 35000) });
+        } else {
+          const txt = await file.text();
+          state.attachments.push({ id, name: file.name, kind: "text", text: txt.slice(0, 35000) });
+        }
+      } catch (err) {
+        alert(`No se pudo adjuntar "${file.name}": ${err.message}`);
+      }
+    }
+    renderAttBar();
+  }
+
+  /* ---------- Send Message (Portal OR BYOK) ---------- */
+  function setGenerating(active) {
+    state.generating = active;
+    const btn = $("ai-btn-send");
+    btn.textContent = active ? "Detener" : "Enviar";
+    btn.classList.toggle("stop", active);
+  }
+
+  async function sendByok(text, history, ctxObj, attachments, signal) {
+    const key = state.byokUnlockedKey;
+    const base = (state.byokConfig.baseUrl || "").replace(/\/+$/, "");
+    const model = state.byokConfig.model || "";
+    if (!base || !model) throw new Error("Configura URL y modelo en ⚙️ Ajustes.");
+    if (state.byokConfig.provider !== "ollama" && !key) {
+      throw new Error(state.byokConfig.encryptedKey ? "Desbloquea tu clave en ⚙️ Ajustes." : "Introduce tu API Key en ⚙️ Ajustes.");
+    }
+
+    const traces = [];
+    const sources = [];
+    let ctxText = "";
+    if (ctxObj) {
+      try {
+        const cr = await fetch("/api/v1/ai/context", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(ctxObj),
+          signal,
+        });
+        if (cr.ok) {
+          const cb = await cr.json();
+          if (cb.contextText) {
+            ctxText += cb.contextText + "\n\n";
+            traces.push("📍 Contexto de pantalla: " + cb.summary);
+          }
+          if (Array.isArray(cb.sources)) sources.push(...cb.sources);
+        }
+      } catch {}
+    }
+
+    try {
+      const sr = await fetch(`/api/v1/search?q=${encodeURIComponent(text)}&limit=6`, { signal });
+      if (sr.ok) {
+        const sdata = await sr.json();
+        const arts = (sdata.articulos || []).slice(0, 5);
+        if (arts.length) {
+          ctxText += "RESULTADOS DE BÚSQUEDA EN LA BD LOCAL:\n" + arts.map((a) => `- ${a.idBoe} · ${a.artTitulo} (/l/${a.idBoe}/${a.bloqueSlug}#art=${a.numArt})`).join("\n") + "\n\n";
+          traces.push(`🔎 Búsqueda FTS5 local: ${arts.length} artículos`);
+          arts.forEach((a) => sources.push({ kind: "articulo", label: `${a.idBoe} · ${a.artTitulo}`, url: `/l/${a.idBoe}/${a.bloqueSlug}#art=${a.numArt}` }));
+        }
+      }
+    } catch {}
+
+    const attTxt = attachments.filter((a) => a.text).map((a) => `<archivo nombre="${a.name}">\n${a.text.slice(0, 12000)}\n</archivo>`).join("\n\n");
+    const imgs = attachments.filter((a) => a.kind === "image" && a.dataUrl).map((a) => ({ type: "image_url", image_url: { url: a.dataUrl } }));
+
+    const sys = "Eres un asistente jurídico español conectado a esta web de legislación consolidada del BOE. Cita con enlaces relativos (/l/BOE-A-.../bloque#art=num) cuando estén en el contexto. No inventes artículos ni plazos.";
+    const userStr = `${ctxText}${attTxt ? attTxt + "\n\n" : ""}CONSULTA:\n${text}`;
+    const messages = [
+      { role: "system", content: sys },
+      ...history.slice(-6).map((m) => ({ role: m.role, content: m.content })),
+      { role: "user", content: imgs.length ? [{ type: "text", text: userStr }, ...imgs] : userStr },
+    ];
+
+    const endpoint = /\/chat\/completions$/i.test(base) ? base : `${base}/chat/completions`;
+    const headers = { "Content-Type": "application/json" };
+    if (key) headers.Authorization = "Bearer " + key;
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ model, messages, temperature: 0.1 }),
+      signal,
+    });
+    if (!res.ok) throw new Error(`Proveedor HTTP ${res.status}: ${(await res.text()).slice(0, 180)}`);
+    const data = await res.json();
+    return {
+      reply: data.choices?.[0]?.message?.content || "Sin respuesta.",
+      traces,
+      sources,
+    };
+  }
+
+  async function sendMessage(text, atts) {
+    if (state.sourceMode === "portal" && state.me.status !== "approved") {
+      renderMessages();
+      return;
+    }
+    const chat = getActiveChat(true);
+    if (chat.messages.length === 0) {
+      chat.title = (text || atts[0]?.name || "Consulta").slice(0, 40);
+    }
+    const historySnapshot = chat.messages.map((m) => ({ role: m.role, content: m.content }));
+    chat.messages.push({ role: "user", content: text, attachments: atts.map((a) => ({ name: a.name, kind: a.kind })) });
+    chat.updatedAt = Date.now();
+    chat.expiresAt = Math.max(chat.expiresAt || 0, Date.now() + THIRTY_DAYS_MS);
+    saveChats();
+    renderHistory();
+    renderMessages();
+
+    const box = $("ai-messages");
+    const pendingEl = document.createElement("div");
+    pendingEl.className = "ai-msg assistant";
+    pendingEl.innerHTML = `<div class="ai-msg-bubble"><em>Consultando base de datos BOE y redactando…</em></div>`;
+    box.appendChild(pendingEl);
+    box.scrollTop = box.scrollHeight;
+
+    state.abortCtrl = new AbortController();
+    setGenerating(true);
+    const ctxObj = state.contextEnabled ? state.pageContext : null;
+
+    try {
+      await ensureMarked();
+      let result;
+      if (state.sourceMode === "portal") {
+        const res = await fetch("/api/v1/ai/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify({
+            message: text,
+            history: historySnapshot,
+            context: ctxObj,
+            attachments: atts,
+            mode: state.aiMode,
+          }),
+          signal: state.abortCtrl.signal,
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        result = data;
+        if (data.quota && state.me.user) {
+          state.me.user.usedToday = data.quota.used;
+          state.me.user.dailyLimit = data.quota.limit;
+          renderSubbar();
+        }
+      } else {
+        result = await sendByok(text, historySnapshot, ctxObj, atts, state.abortCtrl.signal);
+      }
+
+      chat.messages.push({
+        role: "assistant",
+        content: result.reply,
+        traces: result.traces || [],
+        sources: result.sources || [],
+      });
+      chat.updatedAt = Date.now();
+      saveChats();
+      renderMessages();
+    } catch (err) {
+      if (err && err.name === "AbortError") {
+        pendingEl.innerHTML = `<div class="ai-msg-bubble"><em>⏹️ Generación detenida.</em></div>`;
+      } else {
+        pendingEl.innerHTML = `<div class="ai-msg-bubble" style="color:var(--danger);"><strong>Error:</strong> ${esc(err.message)}</div>`;
+      }
+    } finally {
+      state.abortCtrl = null;
+      setGenerating(false);
+    }
+  }
+
+  /* ---------- Events ---------- */
+  function openPanel() {
+    state.pageContext = detectPageContext();
+    state.contextEnabled = true;
+    state.open = true;
+    panel.classList.add("open");
+    renderContextChip();
+    renderHistory();
+    ensureMarked();
+    fetchMe();
+  }
+
+  fab.onclick = () => (state.open ? (state.open = false, panel.classList.remove("open")) : openPanel());
+  $("ai-btn-close").onclick = () => { state.open = false; panel.classList.remove("open"); };
+  $("ai-btn-expand").onclick = () => { state.expanded = !state.expanded; panel.classList.toggle("expanded", state.expanded); };
+  $("ai-btn-history").onclick = () => { state.historyOpen = !state.historyOpen; $("ai-history").classList.toggle("open", state.historyOpen); renderHistory(); };
+  $("ai-btn-settings").onclick = () => {
+    state.settingsOpen = !state.settingsOpen;
+    $("ai-settings").classList.toggle("open", state.settingsOpen);
+    if (state.settingsOpen) renderSettings();
+  };
+  $("ai-btn-new-chat").onclick = () => {
+    state.activeChatId = null;
+    getActiveChat(true);
+    state.historyOpen = false;
+    $("ai-history").classList.remove("open");
+    renderHistory();
+    renderMessages();
+  };
+  $("ai-history-search").oninput = renderHistory;
+  $("ai-profile-select").onchange = (e) => { state.aiMode = e.target.value; };
+  panel.querySelectorAll(".ai-mode-tab").forEach((b) => {
+    b.onclick = () => {
+      state.sourceMode = b.dataset.src;
+      localStorage.setItem(MODE_KEY, state.sourceMode);
+      renderSubbar();
+      renderMessages();
+    };
+  });
+
+  $("ai-btn-attach").onclick = () => $("ai-file-input").click();
+  $("ai-file-input").onchange = (e) => { addFiles(e.target.files); e.target.value = ""; };
+
+  const aiMain = $("ai-main");
+  const dropOv = $("ai-drop-overlay");
+  aiMain.addEventListener("dragover", (e) => { e.preventDefault(); dropOv.classList.add("active"); });
+  aiMain.addEventListener("dragleave", (e) => { if (!aiMain.contains(e.relatedTarget)) dropOv.classList.remove("active"); });
+  aiMain.addEventListener("drop", (e) => { e.preventDefault(); dropOv.classList.remove("active"); addFiles(e.dataTransfer?.files); });
+
+  const inputEl = $("ai-input");
+  inputEl.addEventListener("input", () => {
+    inputEl.style.height = "auto";
+    inputEl.style.height = Math.min(inputEl.scrollHeight, 120) + "px";
+  });
+  inputEl.addEventListener("paste", (e) => {
+    const imgs = Array.from(e.clipboardData?.items || [])
+      .filter((it) => it.kind === "file" && /^image\//i.test(it.type))
+      .map((it) => it.getAsFile()).filter(Boolean);
+    if (imgs.length) { e.preventDefault(); addFiles(imgs); }
+  });
+  inputEl.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      $("ai-btn-send").click();
+    }
+  });
+
+  $("ai-btn-send").onclick = () => {
+    if (state.generating) {
+      state.abortCtrl?.abort();
+      return;
+    }
+    const txt = inputEl.value.trim();
+    const atts = [...state.attachments];
+    if (!txt && !atts.length) return;
+    inputEl.value = "";
+    inputEl.style.height = "auto";
+    state.attachments = [];
+    renderAttBar();
+    sendMessage(txt || "Analiza los archivos adjuntos.", atts);
+  };
+
+  renderSubbar();
+})();

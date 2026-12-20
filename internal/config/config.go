@@ -25,14 +25,21 @@ type Config struct {
 	AuditBatchLimit  int
 	RemisionesLimit  int
 	RetentionYears   int
-	GroqAPIKey       string
-	GroqModel        string
-	GroqDailyLimit   int
-	DefaultTokenTTL  time.Duration
-	WeasyPrintBin    string
-	PDFToTextBin     string
-	EnableScheduler  bool
-	CookieSecureAuto bool
+	GroqAPIKey             string
+	GroqModel              string
+	GroqDailyLimit         int
+	GeminiAPIKey           string
+	GeminiModel            string
+	AIChatDailyLimit       int
+	AIChatGlobalLimit      int
+	TelegramBotToken       string
+	TelegramBotUsername    string
+	TelegramRootApproverID int64
+	DefaultTokenTTL        time.Duration
+	WeasyPrintBin          string
+	PDFToTextBin           string
+	EnableScheduler        bool
+	CookieSecureAuto       bool
 }
 
 // Load reads configuration from environment variables. If envPath is provided
@@ -58,28 +65,35 @@ func Load(envPath string) Config {
 	}
 
 	return Config{
-		ListenAddr:       getEnv("LISTEN_ADDR", ":8080"),
-		SiteURL:          siteURL,
-		DataDir:          dataDir,
-		DBPath:           dbPath,
-		PDFCacheDir:      pdfCacheDir,
-		UploadsDir:       uploadsDir,
-		EnvFile:          envPath,
-		BOERPS:           getEnvFloat("BOE_RPS", 4.0),
-		BOEWorkers:       getEnvInt("BOE_WORKERS", 4),
-		SyncInterval:     getEnvDuration("SYNC_INTERVAL", 6*time.Hour),
-		SyncBatchLimit:   getEnvInt("SYNC_BATCH_LIMIT", 100),
-		AuditBatchLimit:  getEnvInt("AUDIT_BATCH_LIMIT", 300),
-		RemisionesLimit:  getEnvInt("REMISIONES_BATCH_LIMIT", 100),
-		RetentionYears:   getEnvInt("RETENTION_YEARS", 5),
-		GroqAPIKey:       strings.TrimSpace(os.Getenv("GROQ_API_KEY")),
-		GroqModel:        getEnv("GROQ_MODEL", "openai/gpt-oss-120b"),
-		GroqDailyLimit:   getEnvInt("GROQ_DAILY_LIMIT", 100),
-		DefaultTokenTTL:  getEnvDuration("ADMIN_TOKEN_TTL", 72*time.Hour),
-		WeasyPrintBin:    getEnv("WEASYPRINT_BIN", "weasyprint"),
-		PDFToTextBin:     getEnv("PDFTOTEXT_BIN", "pdftotext"),
-		EnableScheduler:  getEnvBool("ENABLE_SCHEDULER", true),
-		CookieSecureAuto: getEnvBool("COOKIE_SECURE_AUTO", true),
+		ListenAddr:             getEnv("LISTEN_ADDR", ":8080"),
+		SiteURL:                siteURL,
+		DataDir:                dataDir,
+		DBPath:                 dbPath,
+		PDFCacheDir:            pdfCacheDir,
+		UploadsDir:             uploadsDir,
+		EnvFile:                envPath,
+		BOERPS:                 getEnvFloat("BOE_RPS", 4.0),
+		BOEWorkers:             getEnvInt("BOE_WORKERS", 4),
+		SyncInterval:           getEnvDuration("SYNC_INTERVAL", 6*time.Hour),
+		SyncBatchLimit:         getEnvInt("SYNC_BATCH_LIMIT", 100),
+		AuditBatchLimit:        getEnvInt("AUDIT_BATCH_LIMIT", 300),
+		RemisionesLimit:        getEnvInt("REMISIONES_BATCH_LIMIT", 100),
+		RetentionYears:         getEnvInt("RETENTION_YEARS", 5),
+		GroqAPIKey:             strings.TrimSpace(os.Getenv("GROQ_API_KEY")),
+		GroqModel:              getEnv("GROQ_MODEL", "openai/gpt-oss-120b"),
+		GroqDailyLimit:         getEnvInt("GROQ_DAILY_LIMIT", 100),
+		GeminiAPIKey:           strings.TrimSpace(os.Getenv("GEMINI_API_KEY")),
+		GeminiModel:            getEnv("GEMINI_MODEL", "gemini-2.5-flash"),
+		AIChatDailyLimit:       getEnvInt("AI_CHAT_DAILY_LIMIT", 40),
+		AIChatGlobalLimit:      getEnvInt("AI_CHAT_GLOBAL_LIMIT", 400),
+		TelegramBotToken:       strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN")),
+		TelegramBotUsername:    strings.TrimPrefix(strings.TrimSpace(os.Getenv("TELEGRAM_BOT_USERNAME")), "@"),
+		TelegramRootApproverID: getEnvInt64("TELEGRAM_ROOT_APPROVER_ID", 0),
+		DefaultTokenTTL:        getEnvDuration("ADMIN_TOKEN_TTL", 72*time.Hour),
+		WeasyPrintBin:          getEnv("WEASYPRINT_BIN", "weasyprint"),
+		PDFToTextBin:           getEnv("PDFTOTEXT_BIN", "pdftotext"),
+		EnableScheduler:        getEnvBool("ENABLE_SCHEDULER", true),
+		CookieSecureAuto:       getEnvBool("COOKIE_SECURE_AUTO", true),
 	}
 }
 
@@ -123,6 +137,37 @@ func (c *Config) ApplyOverrides(ov map[string]string) {
 	}
 	if n, err := strconv.Atoi(strings.TrimSpace(ov["groq_daily_limit"])); err == nil && n > 0 {
 		c.GroqDailyLimit = n
+	}
+	if v := strings.TrimSpace(ov["gemini_api_key"]); v != "" || ov["__clear_gemini"] == "1" {
+		if ov["__clear_gemini"] == "1" {
+			c.GeminiAPIKey = ""
+		} else {
+			c.GeminiAPIKey = v
+		}
+	}
+	if v := strings.TrimSpace(ov["gemini_model"]); v != "" {
+		c.GeminiModel = v
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(ov["ai_chat_daily_limit"])); err == nil && n > 0 && n <= 10000 {
+		c.AIChatDailyLimit = n
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(ov["ai_chat_global_limit"])); err == nil && n > 0 && n <= 100000 {
+		c.AIChatGlobalLimit = n
+	}
+	if v := strings.TrimSpace(ov["telegram_bot_token"]); v != "" || ov["__clear_telegram_token"] == "1" {
+		if ov["__clear_telegram_token"] == "1" {
+			c.TelegramBotToken = ""
+		} else {
+			c.TelegramBotToken = v
+		}
+	}
+	if v, ok := ov["telegram_bot_username"]; ok && strings.TrimSpace(v) != "" {
+		c.TelegramBotUsername = strings.TrimPrefix(strings.TrimSpace(v), "@")
+	}
+	if v, ok := ov["telegram_root_approver_id"]; ok && strings.TrimSpace(v) != "" {
+		if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil && n >= 0 {
+			c.TelegramRootApproverID = n
+		}
 	}
 	if f, err := strconv.ParseFloat(strings.TrimSpace(ov["boe_rps"]), 64); err == nil && f > 0 && f <= 20 {
 		c.BOERPS = f
@@ -203,6 +248,18 @@ func getEnvInt(key string, fallback int) int {
 		return fallback
 	}
 	n, err := strconv.Atoi(v)
+	if err != nil {
+		return fallback
+	}
+	return n
+}
+
+func getEnvInt64(key string, fallback int64) int64 {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
 	if err != nil {
 		return fallback
 	}

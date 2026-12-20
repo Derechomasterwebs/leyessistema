@@ -130,33 +130,55 @@ func (s *Server) handleAdminDashboard(w http.ResponseWriter, r *http.Request) {
 		_ = rows.Close()
 	}
 
-	groqMasked := ""
-	if s.cfg.GroqAPIKey != "" {
-		k := s.cfg.GroqAPIKey
+	maskKey := func(k string) string {
+		if k == "" {
+			return ""
+		}
 		if len(k) > 4 {
-			groqMasked = "••••" + k[len(k)-4:]
-		} else {
-			groqMasked = "••••"
+			return "••••" + k[len(k)-4:]
+		}
+		return "••••"
+	}
+	groqMasked := maskKey(s.cfg.GroqAPIKey)
+	geminiMasked := maskKey(s.cfg.GeminiAPIKey)
+	tgTokenMasked := maskKey(s.cfg.TelegramBotToken)
+
+	var aiUsers any
+	if s.tg != nil {
+		if list, err := s.tg.ListUsers(ctx, r.URL.Query().Get("ai_status")); err == nil {
+			aiUsers = list
 		}
 	}
 
 	bv := s.newBaseView(r, "Panel Admin — leyesserver", "Administración del servidor legislativo.", "/admin", true)
 	s.render(w, "admin.html", struct {
 		baseView
-		SessionExpires string
-		PDFReady       bool
-		GroqReady      bool
-		GroqMasked     string
-		Cfg            any
-		Flash          string
-		Stats          any
-		Runs           []runRow
+		SessionExpires  string
+		PDFReady        bool
+		GroqReady       bool
+		GroqMasked      string
+		GeminiReady     bool
+		GeminiMasked    string
+		TelegramReady   bool
+		TelegramMasked  string
+		AIUsers         any
+		AIStatusFilter  string
+		Cfg             any
+		Flash           string
+		Stats           any
+		Runs            []runRow
 	}{
 		baseView:       bv,
 		SessionExpires: info.ExpiresAt.Local().Format("02/01/2006 15:04"),
 		PDFReady:       s.pdf.Available(),
 		GroqReady:      s.cfg.GroqAPIKey != "",
 		GroqMasked:     groqMasked,
+		GeminiReady:    s.cfg.GeminiAPIKey != "",
+		GeminiMasked:   geminiMasked,
+		TelegramReady:  s.cfg.TelegramBotToken != "",
+		TelegramMasked: tgTokenMasked,
+		AIUsers:        aiUsers,
+		AIStatusFilter: r.URL.Query().Get("ai_status"),
 		Cfg:            s.cfg,
 		Flash:          r.URL.Query().Get("msg"),
 		Stats:          stats,
@@ -373,18 +395,23 @@ func (s *Server) handleAdminSaveConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	ov := map[string]string{
-		"site_url":               strings.TrimSpace(r.FormValue("site_url")),
-		"groq_model":             strings.TrimSpace(r.FormValue("groq_model")),
-		"groq_daily_limit":       strings.TrimSpace(r.FormValue("groq_daily_limit")),
-		"boe_rps":                strings.TrimSpace(r.FormValue("boe_rps")),
-		"boe_workers":            strings.TrimSpace(r.FormValue("boe_workers")),
-		"sync_batch_limit":       strings.TrimSpace(r.FormValue("sync_batch_limit")),
-		"audit_batch_limit":      strings.TrimSpace(r.FormValue("audit_batch_limit")),
-		"remisiones_batch_limit": strings.TrimSpace(r.FormValue("remisiones_batch_limit")),
-		"retention_years":        strings.TrimSpace(r.FormValue("retention_years")),
-		"sync_interval":          strings.TrimSpace(r.FormValue("sync_interval")),
-		"weasyprint_bin":         strings.TrimSpace(r.FormValue("weasyprint_bin")),
-		"pdftotext_bin":          strings.TrimSpace(r.FormValue("pdftotext_bin")),
+		"site_url":                  strings.TrimSpace(r.FormValue("site_url")),
+		"groq_model":                strings.TrimSpace(r.FormValue("groq_model")),
+		"groq_daily_limit":          strings.TrimSpace(r.FormValue("groq_daily_limit")),
+		"gemini_model":              strings.TrimSpace(r.FormValue("gemini_model")),
+		"ai_chat_daily_limit":       strings.TrimSpace(r.FormValue("ai_chat_daily_limit")),
+		"ai_chat_global_limit":      strings.TrimSpace(r.FormValue("ai_chat_global_limit")),
+		"telegram_bot_username":     strings.TrimPrefix(strings.TrimSpace(r.FormValue("telegram_bot_username")), "@"),
+		"telegram_root_approver_id": strings.TrimSpace(r.FormValue("telegram_root_approver_id")),
+		"boe_rps":                   strings.TrimSpace(r.FormValue("boe_rps")),
+		"boe_workers":               strings.TrimSpace(r.FormValue("boe_workers")),
+		"sync_batch_limit":          strings.TrimSpace(r.FormValue("sync_batch_limit")),
+		"audit_batch_limit":         strings.TrimSpace(r.FormValue("audit_batch_limit")),
+		"remisiones_batch_limit":    strings.TrimSpace(r.FormValue("remisiones_batch_limit")),
+		"retention_years":           strings.TrimSpace(r.FormValue("retention_years")),
+		"sync_interval":             strings.TrimSpace(r.FormValue("sync_interval")),
+		"weasyprint_bin":            strings.TrimSpace(r.FormValue("weasyprint_bin")),
+		"pdftotext_bin":             strings.TrimSpace(r.FormValue("pdftotext_bin")),
 	}
 	if r.FormValue("enable_scheduler") == "1" {
 		ov["enable_scheduler"] = "true"
@@ -402,8 +429,26 @@ func (s *Server) handleAdminSaveConfig(w http.ResponseWriter, r *http.Request) {
 		_ = s.db.SetConfig(ctx, "cfg_groq_api_key", newKey)
 	}
 
+	if r.FormValue("clear_gemini") == "1" {
+		ov["__clear_gemini"] = "1"
+		_ = s.db.SetConfig(ctx, "cfg_gemini_api_key", "")
+	} else if gk := strings.TrimSpace(r.FormValue("gemini_api_key")); gk != "" {
+		ov["gemini_api_key"] = gk
+		_ = s.db.SetConfig(ctx, "cfg_gemini_api_key", gk)
+	}
+
+	if r.FormValue("clear_telegram_token") == "1" {
+		ov["__clear_telegram_token"] = "1"
+		_ = s.db.SetConfig(ctx, "cfg_telegram_bot_token", "")
+	} else if tt := strings.TrimSpace(r.FormValue("telegram_bot_token")); tt != "" {
+		ov["telegram_bot_token"] = tt
+		_ = s.db.SetConfig(ctx, "cfg_telegram_bot_token", tt)
+	}
+
 	for k, v := range ov {
-		if k == "groq_api_key" || k == "__clear_groq" || v == "" {
+		if k == "groq_api_key" || k == "__clear_groq" ||
+			k == "gemini_api_key" || k == "__clear_gemini" ||
+			k == "telegram_bot_token" || k == "__clear_telegram_token" || v == "" {
 			continue
 		}
 		_ = s.db.SetConfig(ctx, "cfg_"+k, v)
@@ -414,8 +459,14 @@ func (s *Server) handleAdminSaveConfig(w http.ResponseWriter, r *http.Request) {
 	s.sync.UpdateConfig(s.cfg)
 	s.aliasIA.UpdateConfig(s.cfg)
 	s.cronicas.UpdateConfig(s.cfg)
+	if s.ai != nil {
+		s.ai.UpdateConfig(s.cfg)
+	}
+	if s.tg != nil {
+		s.tg.UpdateConfig(ctx, s.cfg)
+	}
 
-	msg := "Configuración guardada en SQLite y aplicada en vivo. Si cambiaste el intervalo del scheduler o rutas, pulsa «↻ Reiniciar servicio»."
+	msg := "Configuración guardada en SQLite y aplicada en vivo (IA y bot de Telegram actualizados)."
 	http.Redirect(w, r, "/admin?msg="+url.QueryEscape(msg), http.StatusSeeOther)
 }
 
