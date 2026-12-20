@@ -163,36 +163,104 @@
       window.addEventListener("resize", syncBackdrop, { passive: true });
     }
 
-    // Time machine date selector
+    // Time machine date selector (debounce + validate year so typing digits never reloads prematurely)
     const dateInput = document.getElementById("case-date-input");
     const btnClearDate = document.getElementById("btn-clear-date");
     if (dateInput) {
-      const urlFecha = new URL(window.location.href).searchParams.get("fecha");
+      const currentURL = new URL(window.location.href);
+      const urlFecha = currentURL.searchParams.get("fecha");
       if (urlFecha) {
         sessionStorage.setItem("lex_case_date", urlFecha);
         dateInput.value = urlFecha;
+      } else {
+        const savedFecha = sessionStorage.getItem("lex_case_date") || "";
+        if (savedFecha && !dateInput.value) {
+          dateInput.value = savedFecha;
+          if (btnClearDate) btnClearDate.hidden = false;
+        }
       }
-      dateInput.addEventListener("change", () => updateURLDateParam(dateInput.value || ""));
+      let dateTimer = null;
+      let lastApplied = urlFecha || "";
+      const isValidCaseDate = (val) => {
+        if (!val) return true;
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(val)) return false;
+        const yr = parseInt(val.slice(0, 4), 10);
+        return yr >= 1800 && yr <= 2100;
+      };
+      const applyDateIfReady = (immediate) => {
+        clearTimeout(dateTimer);
+        const val = (dateInput.value || "").trim();
+        if (val === lastApplied || !isValidCaseDate(val)) return;
+        const run = () => {
+          lastApplied = val;
+          updateURLDateParam(val);
+        };
+        if (immediate) run();
+        else dateTimer = setTimeout(run, 700);
+      };
+      dateInput.addEventListener("change", () => applyDateIfReady(false));
+      dateInput.addEventListener("blur", () => applyDateIfReady(true));
+      dateInput.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          applyDateIfReady(true);
+        }
+      });
     }
     if (btnClearDate) {
       btnClearDate.onclick = () => updateURLDateParam("");
     }
 
-    // Scope (ámbito de aplicación) & CCAA selectors next to time machine
+    // Scope (ámbito de aplicación) & CCAA selectors persisted across pages/laws
     const ambitoSelect = document.getElementById("ambito-select");
     const ccaaWrap = document.getElementById("ccaa-wrap");
     const ccaaSelect = document.getElementById("ccaa-select");
     if (ambitoSelect) {
+      const curParams = new URL(window.location.href).searchParams;
+      if (curParams.has("ambito")) {
+        const uAmb = (curParams.get("ambito") || "all").toLowerCase();
+        if (uAmb === "all") {
+          sessionStorage.removeItem("lex_ambito");
+          sessionStorage.removeItem("lex_ccaa");
+        } else {
+          sessionStorage.setItem("lex_ambito", uAmb);
+          if (uAmb === "autonomico") {
+            const uCCAA = (curParams.get("ccaa") || "").toLowerCase();
+            if (uCCAA) sessionStorage.setItem("lex_ccaa", uCCAA);
+            else sessionStorage.removeItem("lex_ccaa");
+          } else {
+            sessionStorage.removeItem("lex_ccaa");
+          }
+        }
+      } else {
+        const savedAmb = sessionStorage.getItem("lex_ambito") || "all";
+        const savedCCAA = sessionStorage.getItem("lex_ccaa") || "";
+        if (savedAmb && savedAmb !== "all") {
+          ambitoSelect.value = savedAmb;
+          if (ccaaWrap) ccaaWrap.hidden = savedAmb !== "autonomico";
+          if (ccaaSelect && savedAmb === "autonomico") {
+            ccaaSelect.value = savedCCAA;
+          }
+        }
+      }
+
       ambitoSelect.addEventListener("change", () => {
         const val = ambitoSelect.value || "all";
         const url = new URL(window.location.href);
         if (val === "all") {
           url.searchParams.delete("ambito");
           url.searchParams.delete("ccaa");
+          sessionStorage.removeItem("lex_ambito");
+          sessionStorage.removeItem("lex_ccaa");
         } else {
           url.searchParams.set("ambito", val);
+          sessionStorage.setItem("lex_ambito", val);
           if (val !== "autonomico") {
             url.searchParams.delete("ccaa");
+            sessionStorage.removeItem("lex_ccaa");
+          } else {
+            const curCCAA = (ccaaSelect ? ccaaSelect.value : sessionStorage.getItem("lex_ccaa")) || "";
+            if (curCCAA) url.searchParams.set("ccaa", curCCAA);
           }
         }
         if (ccaaWrap) ccaaWrap.hidden = val !== "autonomico";
@@ -208,10 +276,13 @@
         const val = (ccaaSelect.value || "").trim();
         const url = new URL(window.location.href);
         url.searchParams.set("ambito", "autonomico");
+        sessionStorage.setItem("lex_ambito", "autonomico");
         if (val) {
           url.searchParams.set("ccaa", val);
+          sessionStorage.setItem("lex_ccaa", val);
         } else {
           url.searchParams.delete("ccaa");
+          sessionStorage.removeItem("lex_ccaa");
         }
         if (url.pathname.startsWith("/l/")) {
           url.pathname = "/";
@@ -225,8 +296,9 @@
     const globalSearchInput = document.getElementById("global-search");
     const getScopeParams = () => {
       const p = new URLSearchParams();
-      const amb = ambitoSelect ? ambitoSelect.value : new URL(window.location.href).searchParams.get("ambito");
-      const ccaa = ccaaSelect ? ccaaSelect.value : new URL(window.location.href).searchParams.get("ccaa");
+      const curParams = new URL(window.location.href).searchParams;
+      const amb = ambitoSelect ? ambitoSelect.value : (curParams.get("ambito") || sessionStorage.getItem("lex_ambito") || "");
+      const ccaa = ccaaSelect ? ccaaSelect.value : (curParams.get("ccaa") || sessionStorage.getItem("lex_ccaa") || "");
       const fecha = getCaseDate();
       if (amb && amb !== "all") p.set("ambito", amb);
       if (amb === "autonomico" && ccaa) p.set("ccaa", ccaa);
