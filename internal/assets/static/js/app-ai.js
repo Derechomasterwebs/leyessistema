@@ -92,6 +92,8 @@
         createdAt: Date.now(),
         updatedAt: Date.now(),
         expiresAt: Date.now() + THIRTY_DAYS_MS,
+        summary: "",
+        summarizedCount: 0,
         messages: [],
       };
       state.chats.unshift(c);
@@ -668,12 +670,16 @@
           const next = prompt("Editar mensaje:", m.content);
           if (!next || !next.trim()) return;
           chat.messages = chat.messages.slice(0, idx);
+          chat.summary = "";
+          chat.summarizedCount = 0;
           saveChats();
           sendMessage(next.trim(), []);
         };
         actions.querySelector('[data-act="rewind"]').onclick = () => {
           if (state.generating) return;
           chat.messages = chat.messages.slice(0, idx);
+          chat.summary = "";
+          chat.summarizedCount = 0;
           saveChats();
           $("ai-input").value = m.content;
           renderMessages();
@@ -696,6 +702,8 @@
           if (uIdx < 0) return;
           const promptTxt = chat.messages[uIdx].content;
           chat.messages = chat.messages.slice(0, uIdx);
+          chat.summary = "";
+          chat.summarizedCount = 0;
           saveChats();
           sendMessage(promptTxt, []);
         };
@@ -907,7 +915,7 @@
     btn.classList.toggle("stop", active);
   }
 
-  async function sendByok(text, history, ctxObj, attachments, signal) {
+  async function sendByok(text, history, prevSummary, ctxObj, attachments, signal) {
     const key = state.byokUnlockedKey;
     const base = (state.byokConfig.baseUrl || "").replace(/\/+$/, "");
     const model = state.byokConfig.model || "";
@@ -916,8 +924,51 @@
       throw new Error(state.byokConfig.encryptedKey ? "Desbloquea tu clave en ⚙️ Ajustes." : "Introduce tu API Key en ⚙️ Ajustes.");
     }
 
+    const endpoint = /\/chat\/completions$/i.test(base) ? base : `${base}/chat/completions`;
+    const headers = { "Content-Type": "application/json" };
+    if (key) headers.Authorization = "Bearer " + key;
+
     const traces = [];
     const sources = [];
+    let activeSummary = (prevSummary || "").trim();
+    let activeHistory = history;
+    let summarized = false;
+    let keptRecent = history.length;
+
+    if (history.length > 6) {
+      const splitIdx = history.length - 4;
+      const older = history.slice(0, splitIdx);
+      const recent = history.slice(splitIdx);
+      try {
+        const sumInput = (activeSummary ? `RESUMEN PREVIO:\n${activeSummary}\n\n` : "") +
+          "MENSAJES A RESUMIR:\n" + older.map((m) => `${m.role === "user" ? "Usuario" : "Asistente"}: ${String(m.content || "").slice(0, 1400)}`).join("\n");
+        const sRes = await fetch(endpoint, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            model,
+            temperature: 0.1,
+            messages: [
+              { role: "system", content: "Resume de forma concisa esta conversación jurídica en español conservando hechos, dudas, leyes/artículos citados y conclusiones. Máximo 200 palabras." },
+              { role: "user", content: sumInput },
+            ],
+          }),
+          signal,
+        });
+        if (sRes.ok) {
+          const sData = await sRes.json();
+          const sTxt = (sData.choices?.[0]?.message?.content || "").trim();
+          if (sTxt) {
+            activeSummary = sTxt.slice(0, 2400);
+            activeHistory = recent;
+            summarized = true;
+            keptRecent = recent.length;
+            traces.push(`🗜️ Memoria comprimida (${older.length} mensajes resumidos, ${recent.length} recientes)`);
+          }
+        }
+      } catch {}
+    }
+
     let ctxText = "";
     if (ctxObj) {
       try {
@@ -954,17 +1005,15 @@
     const attTxt = attachments.filter((a) => a.text).map((a) => `<archivo nombre="${a.name}">\n${a.text.slice(0, 12000)}\n</archivo>`).join("\n\n");
     const imgs = attachments.filter((a) => a.kind === "image" && a.dataUrl).map((a) => ({ type: "image_url", image_url: { url: a.dataUrl } }));
 
-    const sys = "Eres un asistente jurídico español conectado a esta web de legislación consolidada del BOE. Cita con enlaces relativos (/l/BOE-A-.../bloque#art=num) cuando estén en el contexto. No inventes artículos ni plazos.";
+    let sys = "Eres un asistente jurídico español conectado a esta web de legislación consolidada del BOE. Cita con enlaces relativos (/l/BOE-A-.../bloque#art=num) cuando estén en el contexto. No inventes artículos ni plazos.";
+    if (activeSummary) sys += `\n\nMEMORIA RESUMIDA DE LA CONVERSACIÓN ANTERIOR:\n${activeSummary}`;
     const userStr = `${ctxText}${attTxt ? attTxt + "\n\n" : ""}CONSULTA:\n${text}`;
     const messages = [
       { role: "system", content: sys },
-      ...history.slice(-6).map((m) => ({ role: m.role, content: m.content })),
+      ...activeHistory.map((m) => ({ role: m.role, content: m.content })),
       { role: "user", content: imgs.length ? [{ type: "text", text: userStr }, ...imgs] : userStr },
     ];
 
-    const endpoint = /\/chat\/completions$/i.test(base) ? base : `${base}/chat/completions`;
-    const headers = { "Content-Type": "application/json" };
-    if (key) headers.Authorization = "Bearer " + key;
     const res = await fetch(endpoint, {
       method: "POST",
       headers,
@@ -977,6 +1026,9 @@
       reply: data.choices?.[0]?.message?.content || "Sin respuesta.",
       traces,
       sources,
+      summary: activeSummary,
+      summarized,
+      keptRecent,
     };
   }
 
@@ -989,7 +1041,9 @@
     if (chat.messages.length === 0) {
       chat.title = (text || atts[0]?.name || "Consulta").slice(0, 40);
     }
-    const historySnapshot = chat.messages.map((m) => ({ role: m.role, content: m.content }));
+    const summarizedCount = chat.summarizedCount || 0;
+    const prevSummary = chat.summary || "";
+    const historySnapshot = chat.messages.slice(summarizedCount).map((m) => ({ role: m.role, content: m.content }));
     chat.messages.push({ role: "user", content: text, attachments: atts.map((a) => ({ name: a.name, kind: a.kind })) });
     chat.updatedAt = Date.now();
     chat.expiresAt = Math.max(chat.expiresAt || 0, Date.now() + THIRTY_DAYS_MS);
@@ -1019,6 +1073,7 @@
           body: JSON.stringify({
             message: text,
             history: historySnapshot,
+            summary: prevSummary,
             context: ctxObj,
             attachments: atts,
             mode: state.aiMode,
@@ -1034,7 +1089,13 @@
           renderSubbar();
         }
       } else {
-        result = await sendByok(text, historySnapshot, ctxObj, atts, state.abortCtrl.signal);
+        result = await sendByok(text, historySnapshot, prevSummary, ctxObj, atts, state.abortCtrl.signal);
+      }
+
+      if (result.summarized && result.summary) {
+        chat.summary = result.summary;
+        const kept = typeof result.keptRecent === "number" ? result.keptRecent : 4;
+        chat.summarizedCount = summarizedCount + Math.max(0, historySnapshot.length - kept);
       }
 
       chat.messages.push({

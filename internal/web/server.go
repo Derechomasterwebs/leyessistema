@@ -85,7 +85,7 @@ func NewServer(
 	}
 	pages := []string{
 		"home.html", "search.html", "norma.html",
-		"novedades.html", "tablon.html",
+		"novedades.html", "tablon.html", "privacidad.html",
 		"admin_login.html", "admin.html",
 	}
 	tmpls := make(map[string]*template.Template, len(pages))
@@ -163,6 +163,7 @@ func (s *Server) Handler() http.Handler {
 	// SSR pages
 	mux.HandleFunc("GET /novedades", s.handleNovedadesPage)
 	mux.HandleFunc("GET /tablon", s.handleTablonPage)
+	mux.HandleFunc("GET /privacidad", s.handlePrivacidadPage)
 	mux.HandleFunc("GET /buscar", s.handleSearchPage)
 	mux.HandleFunc("GET /l/", s.handleNormaDispatch)
 	mux.HandleFunc("GET /", s.handleRootDispatch)
@@ -1451,10 +1452,23 @@ func withCacheHeaders(next http.Handler) http.Handler {
 			setPublic(w, "public, max-age=60, s-maxage=300, stale-while-revalidate=900", "public, max-age=300, stale-while-revalidate=900")
 		case p == "/" || p == "/novedades" || p == "/tablon":
 			setPublic(w, "public, max-age=120, s-maxage=600, stale-while-revalidate=3600", "public, max-age=600, stale-while-revalidate=3600")
+		case p == "/privacidad":
+			setPublic(w, "public, max-age=600, s-maxage=3600, stale-while-revalidate=86400", "public, max-age=3600, stale-while-revalidate=86400")
 		}
 
 		next.ServeHTTP(w, r)
 	})
+}
+
+func (s *Server) handlePrivacidadPage(w http.ResponseWriter, r *http.Request) {
+	bv := s.newBaseView(
+		r,
+		"Política de Privacidad y Aviso Legal — Código Jurídico",
+		"Política de privacidad acorde al RGPD/LOPDGDD y exención de responsabilidad de la plataforma y su asistente IA.",
+		"/privacidad",
+		false,
+	)
+	s.render(w, "privacidad.html", struct{ baseView }{baseView: bv}, http.StatusOK)
 }
 
 type gzipResponseWriter struct {

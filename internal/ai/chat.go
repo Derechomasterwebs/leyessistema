@@ -29,6 +29,7 @@ type HistoryTurn struct {
 type ChatRequest struct {
 	Message     string        `json:"message"`
 	History     []HistoryTurn `json:"history"`
+	Summary     string        `json:"summary,omitempty"`
 	Context     *PageContext  `json:"context,omitempty"`
 	Attachments []Attachment  `json:"attachments,omitempty"`
 	Mode        string        `json:"mode"` // fast | deep | redactor
@@ -36,12 +37,20 @@ type ChatRequest struct {
 
 // ChatResult is returned by POST /api/v1/ai/chat.
 type ChatResult struct {
-	Reply    string      `json:"reply"`
-	Traces   []string    `json:"traces"`
-	Sources  []SourceRef `json:"sources"`
-	Provider string      `json:"provider"`
-	Model    string      `json:"model"`
+	Reply      string      `json:"reply"`
+	Traces     []string    `json:"traces"`
+	Sources    []SourceRef `json:"sources"`
+	Provider   string      `json:"provider"`
+	Model      string      `json:"model"`
+	Summary    string      `json:"summary,omitempty"`
+	Summarized bool        `json:"summarized,omitempty"`
+	KeptRecent int         `json:"keptRecent,omitempty"`
 }
+
+const (
+	compressThreshold = 6
+	recentKeepCount   = 4
+)
 
 // Service coordinates the AI provider pool and native SQLite RAG tools.
 type Service struct {
@@ -100,6 +109,44 @@ REGLAS ESTRICTAS DE PRECISIÓN:
 	return base
 }
 
+func (s *Service) summarizeHistory(ctx context.Context, prevSummary string, older []HistoryTurn) (string, error) {
+	var sb strings.Builder
+	if strings.TrimSpace(prevSummary) != "" {
+		sb.WriteString("RESUMEN PREVIO:\n")
+		sb.WriteString(truncateRunes(strings.TrimSpace(prevSummary), 2200))
+		sb.WriteString("\n\n")
+	}
+	sb.WriteString("NUEVOS MENSAJES A INTEGRAR EN EL RESUMEN:\n")
+	for _, h := range older {
+		role := "Usuario"
+		if strings.EqualFold(h.Role, "assistant") {
+			role = "Asistente"
+		}
+		sb.WriteString(role)
+		sb.WriteString(": ")
+		sb.WriteString(truncateRunes(strings.TrimSpace(h.Content), 1400))
+		sb.WriteString("\n")
+	}
+
+	msgs := []Message{
+		{
+			Role:    "system",
+			Content: "Resume de forma concisa y factual esta conversación jurídica en español para conservar memoria en turnos posteriores. Conserva: hechos del caso, dudas planteadas, normas y artículos exactos mencionados, fechas de Máquina del Tiempo y conclusiones clave. No inventes datos. Máximo 220 palabras.",
+		},
+		{Role: "user", Content: sb.String()},
+	}
+	resp, err := s.pool.Call(ctx, msgs, nil, "fast", false)
+	if err != nil {
+		return "", err
+	}
+	out, _ := resp.Choices[0].Message.Content.(string)
+	out = strings.TrimSpace(out)
+	if out == "" {
+		return "", fmt.Errorf("resumen vacío")
+	}
+	return truncateRunes(out, 2400), nil
+}
+
 // Chat executes the agentic RAG loop over SQLite and returns the assistant reply with traces & sources.
 func (s *Service) Chat(ctx context.Context, req ChatRequest) (ChatResult, error) {
 	msgText := strings.TrimSpace(req.Message)
@@ -125,6 +172,26 @@ func (s *Service) Chat(ctx context.Context, req ChatRequest) (ChatResult, error)
 				seenSource[key] = true
 				sources = append(sources, r)
 			}
+		}
+	}
+
+	// 0. Rolling conversation compression when > 6 unsummarized messages exist.
+	activeSummary := truncateRunes(strings.TrimSpace(req.Summary), 2400)
+	history := req.History
+	summarized := false
+	keptRecent := len(history)
+	if len(history) > compressThreshold {
+		splitIdx := len(history) - recentKeepCount
+		older := history[:splitIdx]
+		recent := history[splitIdx:]
+		if newSum, err := s.summarizeHistory(ctx, activeSummary, older); err == nil {
+			activeSummary = newSum
+			history = recent
+			summarized = true
+			keptRecent = len(recent)
+			traces = append(traces, fmt.Sprintf("🗜️ Memoria comprimida (%d mensajes resumidos, %d recientes)", len(older), len(recent)))
+		} else {
+			history = recent
 		}
 	}
 
@@ -176,12 +243,12 @@ func (s *Service) Chat(ctx context.Context, req ChatRequest) (ChatResult, error)
 		}
 	}
 
-	// 4. Construct messages array.
-	messages := []Message{{Role: "system", Content: s.systemPrompt(mode)}}
-	history := req.History
-	if len(history) > 8 {
-		history = history[len(history)-8:]
+	// 4. Construct messages array (system + optional compressed summary + recent history + current turn).
+	sysText := s.systemPrompt(mode)
+	if activeSummary != "" {
+		sysText += "\n\nMEMORIA RESUMIDA DE LA CONVERSACIÓN ANTERIOR:\n" + activeSummary
 	}
+	messages := []Message{{Role: "system", Content: sysText}}
 	for _, h := range history {
 		role := strings.ToLower(strings.TrimSpace(h.Role))
 		if role != "user" && role != "assistant" {
@@ -236,11 +303,14 @@ func (s *Service) Chat(ctx context.Context, req ChatRequest) (ChatResult, error)
 				reply = "No se obtuvo respuesta textual del modelo."
 			}
 			return ChatResult{
-				Reply:    reply,
-				Traces:   traces,
-				Sources:  sources,
-				Provider: lastProvider,
-				Model:    lastModel,
+				Reply:      reply,
+				Traces:     traces,
+				Sources:    sources,
+				Provider:   lastProvider,
+				Model:      lastModel,
+				Summary:    activeSummary,
+				Summarized: summarized,
+				KeptRecent: keptRecent,
 			}, nil
 		}
 
@@ -264,11 +334,14 @@ func (s *Service) Chat(ctx context.Context, req ChatRequest) (ChatResult, error)
 	}
 	reply, _ := finalResp.Choices[0].Message.Content.(string)
 	return ChatResult{
-		Reply:    reply,
-		Traces:   traces,
-		Sources:  sources,
-		Provider: finalResp.ProviderUsed,
-		Model:    finalResp.ModelUsed,
+		Reply:      reply,
+		Traces:     traces,
+		Sources:    sources,
+		Provider:   finalResp.ProviderUsed,
+		Model:      finalResp.ModelUsed,
+		Summary:    activeSummary,
+		Summarized: summarized,
+		KeptRecent: keptRecent,
 	}, nil
 }
 

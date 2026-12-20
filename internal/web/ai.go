@@ -211,11 +211,14 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"reply":    res.Reply,
-		"traces":   res.Traces,
-		"sources":  res.Sources,
-		"provider": res.Provider,
-		"model":    res.Model,
+		"reply":      res.Reply,
+		"traces":     res.Traces,
+		"sources":    res.Sources,
+		"provider":   res.Provider,
+		"model":      res.Model,
+		"summary":    res.Summary,
+		"summarized": res.Summarized,
+		"keptRecent": res.KeptRecent,
 		"quota": map[string]int{
 			"used":  used,
 			"limit": limit,
