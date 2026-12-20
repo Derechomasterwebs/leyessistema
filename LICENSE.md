@@ -1,5 +1,5 @@
 TODOS LOS DERECHOS RESERVADOS
-Copyright (c) [AÑO] [NOMBRE DEL TITULAR O ENTIDAD]
+Copyright (c) 2026 Manuel Bernal Carvajal
 
 1. Reserva de derechos y auditoría por transparencia
 Todos los derechos sobre este software, su código fuente, documentación y demás
