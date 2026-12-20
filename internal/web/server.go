@@ -123,7 +123,7 @@ func (s *Server) Handler() http.Handler {
 
 	// Health & PWA / Static
 	mux.HandleFunc("GET /health", s.handleHealth)
-	mux.Handle("GET /static/", cacheHeader(s.staticFS, "public, max-age=86400"))
+	mux.Handle("GET /static/", s.staticFS)
 	mux.HandleFunc("GET /favicon.ico", s.serveStaticFile("static/favicon.ico", "image/x-icon"))
 	mux.HandleFunc("GET /sw.js", s.serveStaticFile("static/js/sw.js", "application/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /manifest.json", s.handleManifest)
@@ -167,7 +167,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /l/", s.handleNormaDispatch)
 	mux.HandleFunc("GET /", s.handleRootDispatch)
 
-	return withGZip(withSecurityHeaders(mux))
+	return withGZip(withSecurityHeaders(withCacheHeaders(mux)))
 }
 
 type baseView struct {
@@ -1388,6 +1388,71 @@ func withSecurityHeaders(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// withCacheHeaders emits Cache-Control and CDN-Cache-Control headers so Cloudflare
+// (and browsers) know exactly what to cache aggressively and what must never be cached.
+func withCacheHeaders(next http.Handler) http.Handler {
+	setNoStore := func(w http.ResponseWriter, noIndex bool) {
+		w.Header().Set("Cache-Control", "private, no-store, no-cache, must-revalidate")
+		w.Header().Set("CDN-Cache-Control", "no-store")
+		w.Header().Set("Cloudflare-CDN-Cache-Control", "no-store")
+		w.Header().Set("Pragma", "no-cache")
+		if noIndex {
+			w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+		}
+	}
+	setPublic := func(w http.ResponseWriter, cc, cdn string) {
+		if w.Header().Get("Cache-Control") == "" {
+			w.Header().Set("Cache-Control", cc)
+		}
+		if cdn != "" && w.Header().Get("CDN-Cache-Control") == "" {
+			w.Header().Set("CDN-Cache-Control", cdn)
+			w.Header().Set("Cloudflare-CDN-Cache-Control", cdn)
+		}
+	}
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+
+		// Non-GET/HEAD requests are never cacheable.
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			setNoStore(w, strings.HasPrefix(p, "/admin") || strings.HasPrefix(p, "/api/v1/ai/"))
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		// Private / auth / admin / health endpoints: NEVER cache or index.
+		switch {
+		case p == "/admin" || strings.HasPrefix(p, "/admin/"):
+			setNoStore(w, true)
+		case strings.HasPrefix(p, "/api/v1/ai/"):
+			setNoStore(w, true)
+		case p == "/health" || p == "/api/v1/push/status":
+			setNoStore(w, false)
+		case p == "/sw.js":
+			// Service worker must always revalidate so clients receive updates immediately.
+			setPublic(w, "public, max-age=0, must-revalidate", "no-cache")
+		case strings.HasPrefix(p, "/static/") || p == "/favicon.ico":
+			setPublic(w, "public, max-age=86400, s-maxage=604800, stale-while-revalidate=604800", "public, max-age=604800, stale-while-revalidate=604800")
+		case strings.HasPrefix(p, "/l/") && strings.HasSuffix(p, "/pdf"):
+			setPublic(w, "public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800", "public, max-age=86400, stale-while-revalidate=604800")
+		case strings.HasPrefix(p, "/l/"):
+			setPublic(w, "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400", "public, max-age=3600, stale-while-revalidate=86400")
+		case p == "/robots.txt" || p == "/llms.txt" || p == "/openapi.json" || p == "/sitemap.xml" || p == "/manifest.json":
+			setPublic(w, "public, max-age=600, s-maxage=3600, stale-while-revalidate=86400", "public, max-age=3600, stale-while-revalidate=86400")
+		case p == "/api/v1/push/vapid-key":
+			setPublic(w, "public, max-age=3600, s-maxage=86400", "public, max-age=86400")
+		case p == "/api/v1/catalogo.json" || p == "/api/v1/novedades.json" || p == "/api/v1/tablon" || strings.HasPrefix(p, "/api/v1/normas/") || strings.HasPrefix(p, "/leyes/"):
+			setPublic(w, "public, max-age=300, s-maxage=1800, stale-while-revalidate=86400", "public, max-age=1800, stale-while-revalidate=86400")
+		case p == "/buscar" || p == "/api/v1/search":
+			setPublic(w, "public, max-age=60, s-maxage=300, stale-while-revalidate=900", "public, max-age=300, stale-while-revalidate=900")
+		case p == "/" || p == "/novedades" || p == "/tablon":
+			setPublic(w, "public, max-age=120, s-maxage=600, stale-while-revalidate=3600", "public, max-age=600, stale-while-revalidate=3600")
+		}
+
 		next.ServeHTTP(w, r)
 	})
 }
