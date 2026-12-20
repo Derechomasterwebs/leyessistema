@@ -447,6 +447,22 @@ func (s *Service) DeleteSession(ctx context.Context, rawToken string) error {
 	})
 }
 
+// DeleteUser permanently deletes a user's AI record, active sessions and daily usage stats.
+func (s *Service) DeleteUser(ctx context.Context, telegramID int64) error {
+	return s.db.WithWriteTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM ai_sessions WHERE telegram_id = ?`, telegramID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM ai_usage WHERE telegram_id = ?`, telegramID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM ai_users WHERE telegram_id = ?`, telegramID); err != nil {
+			return err
+		}
+		return nil
+	})
+}
+
 // CheckAndConsumeQuota enforces per-user and global daily request caps atomically.
 func (s *Service) CheckAndConsumeQuota(ctx context.Context, u User) (used, limit int, err error) {
 	cfg := s.getConfig()

@@ -159,6 +159,31 @@ func (s *Server) handleAILogout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func (s *Server) handleAIDeleteMe(w http.ResponseWriter, r *http.Request) {
+	if !s.isSameOrigin(r) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "Origen no autorizado."})
+		return
+	}
+	u, ok := s.currentAIUser(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "No hay sesión de Telegram activa."})
+		return
+	}
+	if err := s.tg.DeleteUser(r.Context(), u.TelegramID); err != nil {
+		log.Printf("[ai-auth] delete-me error for %d: %v", u.TelegramID, err)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "No se pudieron borrar tus datos."})
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     telegram.SessionCookieName,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 func (s *Server) handleAIContext(w http.ResponseWriter, r *http.Request) {
 	if s.ai == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "Servicio IA no inicializado."})

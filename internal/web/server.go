@@ -147,6 +147,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/ai/me", s.handleAIMe)
 	mux.HandleFunc("POST /api/v1/ai/auth/telegram", s.handleAITelegramAuth)
 	mux.HandleFunc("POST /api/v1/ai/auth/logout", s.handleAILogout)
+	mux.HandleFunc("POST /api/v1/ai/auth/delete-me", s.handleAIDeleteMe)
 	mux.HandleFunc("POST /api/v1/ai/context", s.handleAIContext)
 	mux.HandleFunc("POST /api/v1/ai/chat", s.handleAIChat)
 	mux.HandleFunc("GET /leyes/", s.handleLegacyMarkdown)

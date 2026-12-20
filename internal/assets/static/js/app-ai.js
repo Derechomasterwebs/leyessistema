@@ -520,11 +520,13 @@
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
             <button type="button" class="ai-icon-btn" id="ai-btn-refresh-me">↻ Comprobar estado</button>
             <button type="button" class="ai-icon-btn" id="ai-btn-tg-logout">Cerrar sesión</button>
+            <button type="button" class="ai-icon-btn" id="ai-btn-tg-delete" style="color:var(--danger);">🗑️ Borrar mis datos</button>
           </div>
           <p style="margin:0;font-size:0.75rem;color:var(--text-muted);">¿Tienes tu propia clave? Cambia a la pestaña <strong>Mi API</strong> arriba sin esperar.</p>
         </div>`;
       $("ai-btn-refresh-me").onclick = fetchMe;
       $("ai-btn-tg-logout").onclick = logoutTelegram;
+      $("ai-btn-tg-delete").onclick = deleteTelegramData;
       return;
     }
     if (status === "rejected" || status === "revoked") {
@@ -532,9 +534,13 @@
         <div class="ai-auth-box">
           <strong>🚫 Acceso ${status === "revoked" ? "desautorizado" : "rechazado"}</strong>
           <p style="margin:0;color:var(--text-muted);">Puedes usar tu propia API Key en la pestaña <strong>Mi API</strong> (cifrada en local, sin registro).</p>
-          <button type="button" class="ai-icon-btn" id="ai-btn-tg-logout">Cerrar sesión</button>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="ai-icon-btn" id="ai-btn-tg-logout">Cerrar sesión</button>
+            <button type="button" class="ai-icon-btn" id="ai-btn-tg-delete" style="color:var(--danger);">🗑️ Borrar mis datos</button>
+          </div>
         </div>`;
       $("ai-btn-tg-logout").onclick = logoutTelegram;
+      $("ai-btn-tg-delete").onclick = deleteTelegramData;
       return;
     }
     if (!state.me.botConfigured || !bot) {
@@ -586,6 +592,22 @@
   async function logoutTelegram() {
     await fetch("/api/v1/ai/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
     await fetchMe();
+  }
+
+  async function deleteTelegramData() {
+    if (!confirm("¿Eliminar permanentemente tu registro de Telegram, sesiones y contador de uso en este servidor?")) return;
+    try {
+      const resp = await fetch("/api/v1/ai/auth/delete-me", { method: "POST", credentials: "same-origin" });
+      if (!resp.ok) {
+        const data = await resp.json().catch(() => ({}));
+        throw new Error(data.error || "No se pudieron borrar los datos.");
+      }
+      await fetchMe();
+      return true;
+    } catch (err) {
+      alert("Error: " + err.message);
+      return false;
+    }
   }
 
   function renderMessages() {
@@ -728,7 +750,10 @@
       ${state.me.user ? `
       <div class="ai-auth-box">
         <div><strong>Sesión Telegram:</strong> ${esc(state.me.user.firstName)} ${state.me.user.username ? `(@${esc(state.me.user.username)})` : ""} · Estado: <code>${esc(state.me.status)}</code></div>
-        <button type="button" class="ai-icon-btn" id="ai-set-tg-logout">Cerrar sesión Telegram</button>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="ai-icon-btn" id="ai-set-tg-logout">Cerrar sesión Telegram</button>
+          <button type="button" class="ai-icon-btn" id="ai-set-tg-delete" style="color:var(--danger);">🗑️ Borrar mis datos</button>
+        </div>
       </div>` : ""}
       <div class="ai-auth-box">
         <strong>🔑 Tu propia API (BYOK · sin registro)</strong>
@@ -768,6 +793,7 @@
       ov.classList.remove("open");
     };
     if ($("ai-set-tg-logout")) $("ai-set-tg-logout").onclick = async () => { await logoutTelegram(); renderSettings(); };
+    if ($("ai-set-tg-delete")) $("ai-set-tg-delete").onclick = async () => { if (await deleteTelegramData()) renderSettings(); };
 
     $("ai-byok-provider").onchange = (e) => {
       const p = PRESETS[e.target.value];
