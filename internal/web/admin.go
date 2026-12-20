@@ -95,14 +95,12 @@ func (s *Server) handleAdminDashboard(w http.ResponseWriter, r *http.Request) {
 
 	var stats struct {
 		TotalNormas      int
-		TotalEuropeas    int
 		TotalArticulos   int
 		PendientesCola   int
 		TotalDescartadas int
 		TokensActivos    int
 	}
 	_ = s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM normas`).Scan(&stats.TotalNormas)
-	_ = s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM normas WHERE LOWER(ambito) LIKE '%europ%'`).Scan(&stats.TotalEuropeas)
 	_ = s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM articulos`).Scan(&stats.TotalArticulos)
 	_ = s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM sync_queue`).Scan(&stats.PendientesCola)
 	_ = s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM normas_descartadas`).Scan(&stats.TotalDescartadas)
@@ -186,16 +184,6 @@ func (s *Server) handleAdminTriggerJob(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 		msg = "Sincronización BOE completa iniciada en segundo plano."
-	case "eurlex":
-		go func() {
-			res, err := s.eurlex.Run(context.Background(), 25)
-			if err != nil {
-				log.Printf("[admin] eurlex error: %v", err)
-			} else {
-				log.Printf("[admin] eurlex OK: %s", res)
-			}
-		}()
-		msg = "Sincronización de normativa europea (EUR-Lex CELLAR) iniciada en segundo plano."
 	case "audit":
 		go func() {
 			_, _, err := s.sync.RunAudit(context.Background(), s.cfg.AuditBatchLimit)
@@ -234,6 +222,35 @@ func (s *Server) handleAdminTriggerJob(w http.ResponseWriter, r *http.Request) {
 			return err
 		})
 		msg = "Estado de alias IA reseteado (próxima pasada revisará todas las normas relevantes)."
+	case "purge-celex":
+		var deleted int64
+		_ = s.db.WithWriteLock(func() error {
+			for _, stmt := range []string{
+				`DELETE FROM fts_articulos WHERE id_boe LIKE 'CELEX-%'`,
+				`DELETE FROM fts_normas WHERE id_boe LIKE 'CELEX-%'`,
+				`DELETE FROM articulos WHERE id_boe LIKE 'CELEX-%'`,
+				`DELETE FROM bloques WHERE id_boe LIKE 'CELEX-%'`,
+				`DELETE FROM norma_alias WHERE id_boe LIKE 'CELEX-%'`,
+				`DELETE FROM novedades_eventos WHERE id_boe LIKE 'CELEX-%'`,
+			} {
+				_, _ = s.db.SQL().ExecContext(r.Context(), stmt)
+			}
+			res, err := s.db.SQL().ExecContext(r.Context(), `DELETE FROM normas WHERE id_boe LIKE 'CELEX-%'`)
+			if err == nil {
+				deleted, _ = res.RowsAffected()
+			}
+			return err
+		})
+		msg = fmt.Sprintf("Limpieza completada: %d normas CELEX (EUR-Lex) eliminadas de SQLite.", deleted)
+	case "restart":
+		// Exit code 75 (EX_TEMPFAIL) triggers systemd Restart=on-failure cleanly after response is sent.
+		go func() {
+			time.Sleep(450 * time.Millisecond)
+			log.Println("[admin] Reinicio solicitado desde /admin; saliendo con código 75 para systemd.")
+			_ = s.db.Close()
+			os.Exit(75)
+		}()
+		msg = "Reiniciando leyesserver… Espera unos 5 segundos y recarga la página."
 	default:
 		http.NotFound(w, r)
 		return
@@ -386,7 +403,7 @@ func (s *Server) handleAdminSaveConfig(w http.ResponseWriter, r *http.Request) {
 	s.aliasIA.UpdateConfig(s.cfg)
 	s.cronicas.UpdateConfig(s.cfg)
 
-	msg := "Configuración guardada en SQLite y aplicada en vivo. (Los cambios de intervalo del scheduler o rutas se aplican al reiniciar.)"
+	msg := "Configuración guardada en SQLite y aplicada en vivo. Si cambiaste el intervalo del scheduler o rutas, pulsa «↻ Reiniciar servicio»."
 	http.Redirect(w, r, "/admin?msg="+url.QueryEscape(msg), http.StatusSeeOther)
 }
 

@@ -24,7 +24,6 @@ import (
 	"github.com/Derechomasterwebs/leyessistema/internal/config"
 	"github.com/Derechomasterwebs/leyessistema/internal/cronicas"
 	"github.com/Derechomasterwebs/leyessistema/internal/db"
-	"github.com/Derechomasterwebs/leyessistema/internal/eurlex"
 	"github.com/Derechomasterwebs/leyessistema/internal/pdf"
 	"github.com/Derechomasterwebs/leyessistema/internal/push"
 	"github.com/Derechomasterwebs/leyessistema/internal/remisiones"
@@ -34,7 +33,7 @@ import (
 )
 
 var (
-	rxBOEID     = regexp.MustCompile(`(?i)^(BOE-[A-Z]-\d{4}-\d+|CELEX-3\d{4}[RL]\d+)$`)
+	rxBOEID     = regexp.MustCompile(`(?i)^BOE-[A-Z]-\d{4}-\d+$`)
 	rxSafeDate  = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 	rxSafeBlock = regexp.MustCompile(`^[a-z0-9-]+$`)
 )
@@ -50,7 +49,6 @@ type Server struct {
 	remisiones *remisiones.Service
 	aliasIA    *aliasia.Service
 	cronicas   *cronicas.Service
-	eurlex     *eurlex.Service
 	pdf        *pdf.Service
 	push       *push.Service
 
@@ -72,7 +70,6 @@ func NewServer(
 	remSvc *remisiones.Service,
 	aliasSvc *aliasia.Service,
 	cronSvc *cronicas.Service,
-	eurlexSvc *eurlex.Service,
 	pdfSvc *pdf.Service,
 	pushSvc *push.Service,
 ) (*Server, error) {
@@ -104,7 +101,6 @@ func NewServer(
 		remisiones:    remSvc,
 		aliasIA:       aliasSvc,
 		cronicas:      cronSvc,
-		eurlex:        eurlexSvc,
 		pdf:           pdfSvc,
 		push:          pushSvc,
 		templates:     tmpls,

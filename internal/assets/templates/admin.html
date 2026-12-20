@@ -20,8 +20,7 @@
 {{end}}
 
 <div class="grid-cards" style="margin-bottom:24px;">
-  <div class="law-card"><strong>{{.Stats.TotalNormas}}</strong><span style="color:var(--text-muted);font-size:0.84rem;">Normas indexadas (BOE + UE)</span></div>
-  <div class="law-card"><strong>{{.Stats.TotalEuropeas}}</strong><span style="color:var(--text-muted);font-size:0.84rem;">Normativa europea (EUR-Lex)</span></div>
+  <div class="law-card"><strong>{{.Stats.TotalNormas}}</strong><span style="color:var(--text-muted);font-size:0.84rem;">Normas indexadas (BOE)</span></div>
   <div class="law-card"><strong>{{.Stats.TotalArticulos}}</strong><span style="color:var(--text-muted);font-size:0.84rem;">Artículos consolidados</span></div>
   <div class="law-card"><strong>{{.Stats.PendientesCola}}</strong><span style="color:var(--text-muted);font-size:0.84rem;">Pendientes en cola sync</span></div>
   <div class="law-card"><strong>{{.Stats.TotalDescartadas}}</strong><span style="color:var(--text-muted);font-size:0.84rem;">Descartadas (lista negra)</span></div>
@@ -32,12 +31,13 @@
 <div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:28px;">
   <form method="post" action="/admin/jobs/sync"><button type="submit" class="nav-pill active">▶ Sincronizar BOE (lote)</button></form>
   <form method="post" action="/admin/jobs/sync-full"><button type="submit" class="nav-pill">⟳ Sincronización BOE completa</button></form>
-  <form method="post" action="/admin/jobs/eurlex"><button type="submit" class="nav-pill active">🇪🇺 Sincronizar normativa UE (EUR-Lex)</button></form>
   <form method="post" action="/admin/jobs/audit"><button type="submit" class="nav-pill">🔍 Auditar metadatos</button></form>
   <form method="post" action="/admin/jobs/remisiones"><button type="submit" class="nav-pill">🔗 Actualizar remisiones</button></form>
   <form method="post" action="/admin/jobs/gc"><button type="submit" class="nav-pill">🧹 Garbage Collector</button></form>
   <form method="post" action="/admin/jobs/alias-ia"><button type="submit" class="nav-pill">✨ Alias IA (Groq)</button></form>
   <form method="post" action="/admin/jobs/reset-alias-ia"><button type="submit" class="nav-pill">↺ Reset Alias IA</button></form>
+  <form method="post" action="/admin/jobs/purge-celex" onsubmit="return confirm('¿Eliminar de SQLite las normas importadas anteriormente desde EUR-Lex (CELEX-*)?');"><button type="submit" class="nav-pill">🗑 Limpiar restos UE (CELEX)</button></form>
+  <form method="post" action="/admin/jobs/restart" onsubmit="return confirm('¿Reiniciar leyesserver ahora para aplicar cambios de intervalo/rutas? Tardará ~5 segundos.');"><button type="submit" class="nav-pill">↻ Reiniciar servicio</button></form>
 </div>
 
 <h2>Configuración de APIs y sistema</h2>

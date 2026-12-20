@@ -200,7 +200,6 @@ jobs:
                 <tbody>
                   <tr><td><code>sudo leyesserver sync --limit 100</code></td><td>Ejecuta radar <em>delta-first</em> + descarga concurrente de hasta 100 normas del BOE.</td></tr>
                   <tr><td><code>sudo leyesserver sync --full</code></td><td>Vacía toda la cola inicial contra la API del BOE (reanudable si se reinicia).</td></tr>
-                  <tr><td><code>sudo leyesserver eurlex --limit 25</code></td><td>Sincroniza normativa europea reciente en español (Reglamentos y Directivas) vía API oficial EUR-Lex CELLAR.</td></tr>
                   <tr><td><code>sudo leyesserver audit --limit 300</code></td><td>Audita metadatos faltantes (vigencia, derogación y anulación).</td></tr>
                   <tr><td><code>sudo leyesserver remisiones --limit 100</code></td><td>Actualiza el grafo bidireccional de concordancias entre normas y artículos.</td></tr>
                   <tr><td><code>sudo leyesserver gc</code></td><td>Purga normas excluidas o derogadas &gt; 5 años y compacta páginas libres.</td></tr>

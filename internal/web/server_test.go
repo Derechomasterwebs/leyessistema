@@ -12,7 +12,6 @@ import (
 	"github.com/Derechomasterwebs/leyessistema/internal/config"
 	"github.com/Derechomasterwebs/leyessistema/internal/cronicas"
 	"github.com/Derechomasterwebs/leyessistema/internal/db"
-	"github.com/Derechomasterwebs/leyessistema/internal/eurlex"
 	"github.com/Derechomasterwebs/leyessistema/internal/pdf"
 	"github.com/Derechomasterwebs/leyessistema/internal/push"
 	"github.com/Derechomasterwebs/leyessistema/internal/remisiones"
@@ -46,7 +45,6 @@ func TestHandlerRegistersAllRoutesWithoutPanic(t *testing.T) {
 		remisiones.NewService(database, boeClient),
 		aliasia.NewService(database, cfg),
 		cronicas.NewService(database, cfg),
-		eurlex.NewService(database),
 		pdf.NewService("weasyprint", cfg.PDFCacheDir),
 		push.NewService(database, cfg.SiteURL),
 	)
@@ -75,15 +73,15 @@ func TestHandlerRegistersAllRoutesWithoutPanic(t *testing.T) {
 		}
 	}
 
-	// Seed EU regulation (CELEX), Andalucia norm, and Cataluna norm to verify CELEX routing + CCAA filtering.
+	// Seed Andalucia norm, Cataluna norm, and CC art-1902 to verify CCAA filtering + direct citation jump.
 	if err := database.WithWriteLock(func() error {
-		if _, err := database.SQL().Exec(`INSERT INTO normas(id_boe, titulo, ambito, fecha_actualizacion_boe, sin_articulado, total_articulos, total_bloques) VALUES('CELEX-32016R0679', 'RGPD (UE) 2016/679', 'Europeo', '20261219T061527Z', 0, 1, 1)`); err != nil {
+		if _, err := database.SQL().Exec(`INSERT INTO bloques(id_boe, slug, nombre, orden) VALUES('BOE-A-1889-4763', 'title1', 'Texto principal', 1)`); err != nil {
 			return err
 		}
-		if _, err := database.SQL().Exec(`INSERT INTO bloques(id_boe, slug, nombre, orden) VALUES('CELEX-32016R0679', 'title1', 'Texto principal', 1)`); err != nil {
+		if _, err := database.SQL().Exec(`INSERT INTO articulos(id_boe, bloque_id, bloque_slug, slug, orden, titulo, markdown_vigente, html_vigente, hash_vigente) VALUES('BOE-A-1889-4763', 1, 'title1', 'art-1902', 1, 'Artículo 1902', 'El que por acción u omisión causa daño a otro...', '<p>Contenido</p>', 'h1')`); err != nil {
 			return err
 		}
-		if _, err := database.SQL().Exec(`INSERT INTO articulos(id_boe, bloque_id, bloque_slug, slug, orden, titulo, markdown_vigente, html_vigente, hash_vigente) VALUES('CELEX-32016R0679', 1, 'title1', 'art-1', 1, 'Artículo 1', 'Contenido', '<p>Contenido</p>', 'h1')`); err != nil {
+		if _, err := database.SQL().Exec(`INSERT OR IGNORE INTO norma_alias(id_boe, alias, origen) VALUES('BOE-A-1889-4763', 'cc', 'manual')`); err != nil {
 			return err
 		}
 		if _, err := database.SQL().Exec(`INSERT INTO normas(id_boe, titulo, ambito, fecha_actualizacion_boe, sin_articulado, total_articulos, total_bloques) VALUES('BOE-A-2026-1001', 'Ley de Andalucía Test', 'Autonómico (Andalucía)', '20261219T061527Z', 0, 1, 1)`); err != nil {
@@ -94,14 +92,7 @@ func TestHandlerRegistersAllRoutesWithoutPanic(t *testing.T) {
 		}
 		return nil
 	}); err != nil {
-		t.Fatalf("seed ccaa/celex: %v", err)
-	}
-
-	reqEU := httptest.NewRequest(http.MethodGet, "/l/CELEX-32016R0679/title1", nil)
-	recEU := httptest.NewRecorder()
-	h.ServeHTTP(recEU, reqEU)
-	if recEU.Code != http.StatusOK {
-		t.Fatalf("GET /l/CELEX-32016R0679/title1 returned %d, want 200", recEU.Code)
+		t.Fatalf("seed ccaa/cc: %v", err)
 	}
 
 	reqCCAA := httptest.NewRequest(http.MethodGet, "/?ambito=autonomico&ccaa=andalucia", nil)
@@ -111,7 +102,7 @@ func TestHandlerRegistersAllRoutesWithoutPanic(t *testing.T) {
 		t.Fatalf("GET /?ambito=autonomico&ccaa=andalucia returned %d, want 200", recCCAA.Code)
 	}
 	body := recCCAA.Body.String()
-	for _, want := range []string{"Ley de Andalucía Test", "RGPD (UE) 2016/679", "Código Civil", `id="ccaa-select"`} {
+	for _, want := range []string{"Ley de Andalucía Test", "Código Civil", `id="ccaa-select"`} {
 		if !contains(body, want) {
 			t.Errorf("CCAA response missing %q", want)
 		}
@@ -120,19 +111,15 @@ func TestHandlerRegistersAllRoutesWithoutPanic(t *testing.T) {
 		t.Errorf("CCAA response for andalucia must not include Ley de Cataluña Test")
 	}
 
-	// Verify Google-like direct citation jump ("art 1 rgpd")
-	_ = database.WithWriteLock(func() error {
-		_, err := database.SQL().Exec(`INSERT OR IGNORE INTO norma_alias(id_boe, alias, origen) VALUES('CELEX-32016R0679', 'rgpd', 'manual')`)
-		return err
-	})
-	reqJump := httptest.NewRequest(http.MethodGet, "/buscar?q=art+1+rgpd", nil)
+	// Verify Google-like direct citation jump ("art 1902 cc")
+	reqJump := httptest.NewRequest(http.MethodGet, "/buscar?q=art+1902+cc", nil)
 	recJump := httptest.NewRecorder()
 	h.ServeHTTP(recJump, reqJump)
 	if recJump.Code != http.StatusOK {
-		t.Fatalf("GET /buscar?q=art+1+rgpd returned %d, want 200", recJump.Code)
+		t.Fatalf("GET /buscar?q=art+1902+cc returned %d, want 200", recJump.Code)
 	}
 	if !contains(recJump.Body.String(), "Salto directo") {
-		t.Errorf("expected Salto directo card for art 1 rgpd")
+		t.Errorf("expected Salto directo card for art 1902 cc")
 	}
 }
 

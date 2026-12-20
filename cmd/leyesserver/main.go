@@ -20,7 +20,6 @@ import (
 	"github.com/Derechomasterwebs/leyessistema/internal/config"
 	"github.com/Derechomasterwebs/leyessistema/internal/cronicas"
 	"github.com/Derechomasterwebs/leyessistema/internal/db"
-	"github.com/Derechomasterwebs/leyessistema/internal/eurlex"
 	"github.com/Derechomasterwebs/leyessistema/internal/pdf"
 	"github.com/Derechomasterwebs/leyessistema/internal/push"
 	"github.com/Derechomasterwebs/leyessistema/internal/remisiones"
@@ -30,7 +29,7 @@ import (
 )
 
 var (
-	Version = "2.1.0-dev"
+	Version = "2.1.3-dev"
 	Commit  = "local"
 )
 
@@ -48,8 +47,6 @@ func main() {
 		cmdAccess(args)
 	case "sync":
 		cmdSync(args)
-	case "eurlex":
-		cmdEurlex(args)
 	case "audit":
 		cmdAudit(args)
 	case "gc":
@@ -82,7 +79,6 @@ Comandos disponibles:
   access list              Lista los tokens de /admin activos
   access revoke <id|all>   Revoca un token por ID o todos los activos
   sync [--full] [--limit]  Ejecuta radar + sincronización concurrente contra el BOE
-  eurlex [--limit N]       Sincroniza normativa europea (Sector 3) vía API oficial EUR-Lex CELLAR
   audit [--limit N]        Audita metadatos faltantes (vigencia/derogación/anulación)
   gc                       Ejecuta el Garbage Collector (>5 años derogadas)
   remisiones [--limit N]   Actualiza grafo bidireccional de concordancias
@@ -123,14 +119,13 @@ func cmdServe(args []string) {
 	remSvc := remisiones.NewService(database, boeClient)
 	aliasSvc := aliasia.NewService(database, cfg)
 	cronSvc := cronicas.NewService(database, cfg)
-	eurlexSvc := eurlex.NewService(database)
 	pdfSvc := pdf.NewService(cfg.WeasyPrintBin, cfg.PDFCacheDir)
 	pushSvc := push.NewService(database, cfg.SiteURL)
 	syncEng.SetOnLawUpdated(func(ctx context.Context, idBoe string) {
 		_ = pushSvc.NotifyLaw(ctx, idBoe)
 	})
 
-	srv, err := web.NewServer(cfg, Version, database, authStore, searchSvc, syncEng, remSvc, aliasSvc, cronSvc, eurlexSvc, pdfSvc, pushSvc)
+	srv, err := web.NewServer(cfg, Version, database, authStore, searchSvc, syncEng, remSvc, aliasSvc, cronSvc, pdfSvc, pushSvc)
 	if err != nil {
 		log.Fatalf("error iniciando servidor web: %v", err)
 	}
@@ -139,7 +134,7 @@ func cmdServe(args []string) {
 	defer stop()
 
 	if cfg.EnableScheduler && cfg.SyncInterval > 0 {
-		go runScheduler(ctx, cfg, database, authStore, syncEng, remSvc, aliasSvc, eurlexSvc, pdfSvc)
+		go runScheduler(ctx, cfg, database, authStore, syncEng, remSvc, aliasSvc, pdfSvc)
 	}
 
 	httpServer := &http.Server{
@@ -165,7 +160,7 @@ func cmdServe(args []string) {
 	_ = httpServer.Shutdown(shutdownCtx)
 }
 
-func runScheduler(ctx context.Context, cfg config.Config, database *db.DB, authStore *auth.Store, syncEng *syncpkg.Engine, remSvc *remisiones.Service, aliasSvc *aliasia.Service, eurlexSvc *eurlex.Service, pdfSvc *pdf.Service) {
+func runScheduler(ctx context.Context, cfg config.Config, database *db.DB, authStore *auth.Store, syncEng *syncpkg.Engine, remSvc *remisiones.Service, aliasSvc *aliasia.Service, pdfSvc *pdf.Service) {
 	ticker := time.NewTicker(cfg.SyncInterval)
 	defer ticker.Stop()
 	for {
@@ -173,12 +168,12 @@ func runScheduler(ctx context.Context, cfg config.Config, database *db.DB, authS
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			runSchedulerCycle(ctx, cfg, database, authStore, syncEng, remSvc, aliasSvc, eurlexSvc, pdfSvc)
+			runSchedulerCycle(ctx, cfg, database, authStore, syncEng, remSvc, aliasSvc, pdfSvc)
 		}
 	}
 }
 
-func runSchedulerCycle(ctx context.Context, cfg config.Config, database *db.DB, authStore *auth.Store, syncEng *syncpkg.Engine, remSvc *remisiones.Service, aliasSvc *aliasia.Service, eurlexSvc *eurlex.Service, pdfSvc *pdf.Service) {
+func runSchedulerCycle(ctx context.Context, cfg config.Config, database *db.DB, authStore *auth.Store, syncEng *syncpkg.Engine, remSvc *remisiones.Service, aliasSvc *aliasia.Service, pdfSvc *pdf.Service) {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("[scheduler] panic recuperado en ciclo periódico: %v", r)
@@ -190,11 +185,6 @@ func runSchedulerCycle(ctx context.Context, cfg config.Config, database *db.DB, 
 		log.Printf("[scheduler] sync warning: %v", err)
 	} else {
 		log.Printf("[scheduler] sync OK: %s", res)
-	}
-	if res, err := eurlexSvc.Run(ctx, 20); err != nil {
-		log.Printf("[scheduler] eurlex warning: %v", err)
-	} else {
-		log.Printf("[scheduler] eurlex OK: %s", res)
 	}
 	_, _, _ = syncEng.RunAudit(ctx, cfg.AuditBatchLimit)
 	_, _ = syncEng.RunGC(ctx)
@@ -467,22 +457,6 @@ func cmdBackup(args []string) {
 		log.Fatalf("backup error: %v", err)
 	}
 	fmt.Println("Backup consistente creado en:", dest)
-}
-
-func cmdEurlex(args []string) {
-	fs := flag.NewFlagSet("eurlex", flag.ExitOnError)
-	envFile := fs.String("env", "", "Ruta opcional a archivo .env")
-	limit := fs.Int("limit", 25, "Número máximo de normas europeas recientes a consultar")
-	_ = fs.Parse(args)
-
-	_, database := openEnv(*envFile)
-	defer database.Close()
-	svc := eurlex.NewService(database)
-	res, err := svc.Run(context.Background(), *limit)
-	if err != nil {
-		log.Fatalf("eurlex error: %v", err)
-	}
-	fmt.Println("EUR-Lex sincronizado:", res)
 }
 
 
