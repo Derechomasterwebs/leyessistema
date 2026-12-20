@@ -168,6 +168,7 @@ type baseView struct {
 	AmbitoFilter   string
 	CCAAFilter     string
 	NovedadesCount int
+	Version        string
 }
 
 func (s *Server) newBaseView(r *http.Request, title, desc, canonPath string, noIndex bool) baseView {
@@ -196,6 +197,7 @@ func (s *Server) newBaseView(r *http.Request, title, desc, canonPath string, noI
 		AmbitoFilter:   ambito,
 		CCAAFilter:     ccaa,
 		NovedadesCount: novCount,
+		Version:        s.version,
 	}
 }
 

@@ -13,18 +13,82 @@ import (
 
 var (
 	aliasClasicos = map[string]string{
-		"constitucion espanola":       "BOE-A-1978-31229",
-		"codigo civil":                "BOE-A-1889-4763",
-		"codigo penal":                "BOE-A-1995-25444",
-		"codigo de comercio":          "BOE-A-1885-6627",
-		"ley de enjuiciamiento civil": "BOE-A-2000-323",
-		"ley de enjuiciamiento criminal": "BOE-A-1882-6036",
-		"estatuto de los trabajadores": "BOE-A-2015-11430",
-		"ley general tributaria":      "BOE-A-2003-23186",
+		"constitucion espanola":                       "BOE-A-1978-31229",
+		"codigo civil":                                "BOE-A-1889-4763",
+		"codigo penal":                                "BOE-A-1995-25444",
+		"codigo de comercio":                          "BOE-A-1885-6627",
+		"ley de enjuiciamiento civil":                 "BOE-A-2000-323",
+		"ley de enjuiciamiento criminal":              "BOE-A-1882-6036",
+		"estatuto de los trabajadores":                "BOE-A-2015-11430",
+		"ley general tributaria":                      "BOE-A-2003-23186",
+		"procedimiento administrativo comun":          "BOE-A-2015-10565",
+		"regimen juridico del sector publico":         "BOE-A-2015-10566",
+		"jurisdiccion social":                         "BOE-A-2011-15936",
+		"jurisdiccion contencioso-administrativa":     "BOE-A-1998-16718",
+		"ley organica del poder judicial":             "BOE-A-1985-12666",
+		"ley de sociedades de capital":                "BOE-A-2010-10544",
+		"ley general de la seguridad social":          "BOE-A-2015-11724",
+		"proteccion de datos personales":              "BOE-A-2018-16673",
+		"estatuto basico del empleado publico":        "BOE-A-2015-11719",
+	}
+
+	// Official dictionaries from:
+	// - https://www.boe.es/datosabiertos/api/datos-auxiliares/relaciones-anteriores
+	// - https://www.boe.es/datosabiertos/api/datos-auxiliares/relaciones-posteriores
+	relacionesAnteriores = map[string]string{
+		"201": "CORRECCIÓN de errores", "202": "CORRECCIÓN de erratas",
+		"203": "CORRIGE errores", "204": "CORRIGE erratas",
+		"210": "DEROGA", "211": "DEROGA lo indicado",
+		"212": "DEROGA con la excepción indicada", "213": "DEROGA en cuanto se oponga",
+		"214": "DEROGA en la forma indicada", "215": "DEROGA parcialmente",
+		"216": "DEROGA de forma reiterada", "217": "DEROGA tácitamente",
+		"220": "ANULA", "221": "ANULA las ediciones anteriores de las normas",
+		"230": "DEJA SIN EFECTO", "231": "SUSPENDE", "235": "SUPRIME",
+		"245": "SUSTITUYE", "247": "ENMIENDAS",
+		"270": "MODIFICA", "271": "MODIFICA el plan publicado por",
+		"272": "MODIFICA determinados preceptos",
+		"300": "PUBLICA", "301": "PUBLICA Acuerdo de convalidación",
+		"303": "PUBLICA el texto revisado", "330": "CITA", "331": "EN RELACIÓN con",
+		"400": "ACEPTA", "401": "PRORROGA", "402": "INTERPRETA",
+		"404": "ACTUALIZA", "406": "AMPLÍA", "407": "AÑADE", "408": "COMPLETA",
+		"420": "APRUEBA", "421": "AUTORIZA", "422": "RATIFICA",
+		"426": "TRANSPONE", "427": "TRANSPONE parcialmente",
+		"430": "ADHESIÓN", "440": "DE CONFORMIDAD con",
+		"470": "DECLARA", "480": "DECLARA la vigencia", "490": "DESARROLLA",
+		"520": "Conflicto promovido en relación con",
+		"530": "Cuestión promovida por supuesta inconstitucionalidad",
+		"540": "DISPONE el cumplimiento de la Sentencia",
+		"552": "Recurso promovido contra", "693": "DICTADA",
+		"694": "Recurso planteado en relación con",
+	}
+
+	relacionesPosteriores = map[string]string{
+		"201": "CORRECCIÓN de errores", "202": "CORRECCIÓN de erratas",
+		"203": "SE CORRIGEN errores", "204": "SE CORRIGEN erratas",
+		"210": "SE DEROGA", "211": "SE DEROGA lo indicado",
+		"212": "SE DEROGA con la excepción indicada", "213": "SE DEROGA en cuanto se oponga",
+		"214": "SE DEROGA en la forma indicada", "215": "SE DEROGA parcialmente",
+		"216": "Se DEROGA de forma reiterada", "217": "SE DEROGA tácitamente",
+		"220": "SE ANULA", "221": "SE ANULAN las ediciones anteriores de las normas",
+		"230": "SE DEJA SIN EFECTO", "231": "SE SUSPENDE", "235": "SE SUPRIME",
+		"245": "SE SUSTITUYE", "247": "SE PUBLICA Enmienda",
+		"270": "SE MODIFICA", "271": "SE MODIFICA el plan",
+		"272": "SE MODIFICAN determinados preceptos",
+		"300": "SE PUBLICA", "301": "SE PUBLICA Acuerdo de convalidación",
+		"303": "SE PUBLICA el texto revisado", "330": "CITA", "331": "SE DICTA EN RELACIÓN",
+		"400": "SE ACEPTA", "401": "SE PRORROGA", "402": "SE INTERPRETA",
+		"404": "SE ACTUALIZA", "406": "SE AMPLÍA", "407": "SE AÑADE", "408": "SE COMPLETA",
+		"420": "SE APRUEBA", "421": "SE AUTORIZA", "422": "SE RATIFICA",
+		"426": "SE TRANSPONE", "427": "SE TRANSPONE parcialmente",
+		"430": "ADHESIÓN", "440": "SE DICTA DE CONFORMIDAD",
+		"470": "SE DECLARA", "480": "SE DECLARA la vigencia", "490": "SE DESARROLLA",
+		"520": "Conflicto", "530": "Cuestión",
+		"540": "SE DISPONE el cumplimiento de la Sentencia",
+		"552": "Recurso", "693": "SE DICTA", "694": "Recurso",
 	}
 
 	rxNormaNumAno = regexp.MustCompile(`(?i)\b(?:Ley\s+Org[áa]nica|Ley|Real\s+Decreto[- ]ley|Real\s+Decreto\s+Legislativo|Real\s+Decreto|Orden|Reglamento)\s+(\d{1,4}/\d{4})\b`)
-	rxArtCita     = regexp.MustCompile(`(?i)\b(?:art[íi]culos?|arts?\.?)\s+(\d+(?:\s+` + boe.OrdinalLatino + `(?:\s+[a-z])?|\s+[a-z])?)(?:\s+(?:de\s+la\s+presente\s+Ley|de\s+esta\s+Ley|del\s+presente\s+C[óo]digo|de\s+(?:la\s+|el\s+)?([A-ZÁÉÍÓÚÑ][^.;:\n]{4,90}?))(?:[,.;:\)\]\n]|$))?`)
+	rxArtCita     = regexp.MustCompile(`(?i)\b(?:art[íi]culos?|arts?\.?)\s+(\d+(?:\s+` + boe.OrdinalLatino + `(?:\s+[a-z]\b)?|\s+[a-z]\b)?)(?:\s+(?:de\s+la\s+presente\s+Ley|de\s+esta\s+Ley|del\s+presente\s+C[óo]digo|(?:del|de\s+(?:la|el))\s+(?:texto\s+refundido\s+de\s+(?:la|el)\s+|Ley\s+de(?:l|\s+la)\s+)?([A-ZÁÉÍÓÚÑa-záéíóúñ][^.;:\n,)]{3,95}?))(?:[,.;:\)\]\n]|$))?`)
 )
 
 // Service builds bidirectional cross-references combining BOE /analisis JSON
@@ -150,16 +214,43 @@ type normRef struct {
 	relacion string
 }
 
+func resolveRelLabel(raw map[string]any, dict map[string]string) string {
+	switch rv := raw["relacion"].(type) {
+	case string:
+		s := strings.TrimSpace(rv)
+		if label, ok := dict[s]; ok {
+			return label
+		}
+		if s != "" {
+			return s
+		}
+	case map[string]any:
+		if s, ok := rv["texto"].(string); ok && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s)
+		}
+		if s, ok := rv["codigo"].(string); ok {
+			code := strings.TrimSpace(s)
+			if label, ok := dict[code]; ok {
+				return label
+			}
+			if code != "" {
+				return code
+			}
+		}
+	}
+	return "referencia"
+}
+
 func extractAnalisisRefs(analisis map[string]any, catalogIDs map[string]bool) (salientes, entrantes []normRef) {
 	if len(analisis) == 0 {
 		return nil, nil
 	}
-	var walk func(node any, dst *[]normRef, seen map[string]bool)
-	walk = func(node any, dst *[]normRef, seen map[string]bool) {
+	var walk func(node any, dict map[string]string, dst *[]normRef, seen map[string]bool)
+	walk = func(node any, dict map[string]string, dst *[]normRef, seen map[string]bool) {
 		switch v := node.(type) {
 		case []any:
 			for _, el := range v {
-				walk(el, dst, seen)
+				walk(el, dict, dst, seen)
 			}
 		case map[string]any:
 			idRef := ""
@@ -168,20 +259,8 @@ func extractAnalisisRefs(analisis map[string]any, catalogIDs map[string]bool) (s
 			} else if s, ok := v["identificador"].(string); ok {
 				idRef = strings.ToUpper(strings.TrimSpace(s))
 			}
-			rel := "referencia"
-			switch rv := v["relacion"].(type) {
-			case string:
-				if strings.TrimSpace(rv) != "" {
-					rel = strings.TrimSpace(rv)
-				}
-			case map[string]any:
-				if s, ok := rv["texto"].(string); ok && strings.TrimSpace(s) != "" {
-					rel = strings.TrimSpace(s)
-				} else if s, ok := rv["codigo"].(string); ok && strings.TrimSpace(s) != "" {
-					rel = strings.TrimSpace(s)
-				}
-			}
-			if strings.HasPrefix(idRef, "BOE-") && catalogIDs[idRef] && len(*dst) < 40 {
+			rel := resolveRelLabel(v, dict)
+			if strings.HasPrefix(idRef, "BOE-") && catalogIDs[idRef] && len(*dst) < 60 {
 				k := idRef + "::" + rel
 				if !seen[k] {
 					seen[k] = true
@@ -191,22 +270,31 @@ func extractAnalisisRefs(analisis map[string]any, catalogIDs map[string]bool) (s
 			for _, child := range v {
 				switch child.(type) {
 				case map[string]any, []any:
-					walk(child, dst, seen)
+					walk(child, dict, dst, seen)
 				}
 			}
 		}
 	}
 
+	// BOE /analisis JSON wraps references inside "referencias": {"anteriores": [...], "posteriores": [...]}
+	// or occasionally at top level. Check both safely.
+	roots := []map[string]any{analisis}
+	if refsMap, ok := analisis["referencias"].(map[string]any); ok {
+		roots = append(roots, refsMap)
+	}
+
 	seenS := map[string]bool{}
 	seenE := map[string]bool{}
-	for _, k := range []string{"anteriores", "referencias_anteriores"} {
-		if n, ok := analisis[k]; ok {
-			walk(n, &salientes, seenS)
+	for _, root := range roots {
+		for _, k := range []string{"anteriores", "referencias_anteriores"} {
+			if n, ok := root[k]; ok {
+				walk(n, relacionesAnteriores, &salientes, seenS)
+			}
 		}
-	}
-	for _, k := range []string{"posteriores", "referencias_posteriores"} {
-		if n, ok := analisis[k]; ok {
-			walk(n, &entrantes, seenE)
+		for _, k := range []string{"posteriores", "referencias_posteriores"} {
+			if n, ok := root[k]; ok {
+				walk(n, relacionesPosteriores, &entrantes, seenE)
+			}
 		}
 	}
 	return salientes, entrantes

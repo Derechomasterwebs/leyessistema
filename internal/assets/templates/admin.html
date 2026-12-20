@@ -33,6 +33,7 @@
   <form method="post" action="/admin/jobs/sync-full"><button type="submit" class="nav-pill">⟳ Sincronización BOE completa</button></form>
   <form method="post" action="/admin/jobs/audit"><button type="submit" class="nav-pill">🔍 Auditar metadatos</button></form>
   <form method="post" action="/admin/jobs/remisiones"><button type="submit" class="nav-pill">🔗 Actualizar remisiones</button></form>
+  <form method="post" action="/admin/jobs/reset-remisiones" onsubmit="return confirm('¿Marcar todas las normas para reprocesar sus relaciones y remisiones?');"><button type="submit" class="nav-pill">↺ Reprocesar remisiones</button></form>
   <form method="post" action="/admin/jobs/gc"><button type="submit" class="nav-pill">🧹 Garbage Collector</button></form>
   <form method="post" action="/admin/jobs/alias-ia"><button type="submit" class="nav-pill">✨ Alias IA (Groq)</button></form>
   <form method="post" action="/admin/jobs/reset-alias-ia"><button type="submit" class="nav-pill">↺ Reset Alias IA</button></form>

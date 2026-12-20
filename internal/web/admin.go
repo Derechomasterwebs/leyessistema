@@ -200,6 +200,18 @@ func (s *Server) handleAdminTriggerJob(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 		msg = "Actualización de remisiones iniciada en segundo plano."
+	case "reset-remisiones":
+		_ = s.db.WithWriteLock(func() error {
+			_, err := s.db.SQL().ExecContext(r.Context(), `UPDATE normas SET remisiones_pendientes=1 WHERE sin_articulado=0`)
+			return err
+		})
+		go func() {
+			_, err := s.remisiones.Run(context.Background(), s.cfg.RemisionesLimit)
+			if err != nil {
+				log.Printf("[admin] reset-remisiones error: %v", err)
+			}
+		}()
+		msg = "Todas las normas marcadas para reprocesar relaciones; primer lote iniciado en segundo plano."
 	case "gc":
 		go func() {
 			_, err := s.sync.RunGC(context.Background())
