@@ -43,5 +43,12 @@ func TestSmartQueryHelpers(t *testing.T) {
 	if fts != want {
 		t.Fatalf("buildFTSQueryWithPhrases = %q, want %q", fts, want)
 	}
+
+	if !MatchAmbitoNorm("Autonómico", "Ley 4/2023 de la Comunidad Autónoma de Andalucía", "autonomico:andalucia") {
+		t.Fatalf("expected generic Autonómico BOE norm mentioning Andalucía to match andalucia")
+	}
+	if MatchAmbitoNorm("Autonómico", "Ley 4/2023 de la Comunidad Autónoma de Andalucía", "autonomico:cataluna") {
+		t.Fatalf("did not expect Andalucía norm to match cataluna")
+	}
 }
 

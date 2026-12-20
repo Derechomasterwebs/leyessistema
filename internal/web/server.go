@@ -996,7 +996,7 @@ func (s *Server) loadRecentLawCards(ctx context.Context, ambito, caseDate string
 			&n.EstatusDerogacion, &n.FechaDerogacion, &n.EstatusAnulacion, &n.FechaAnulacion, &n.VigenciaAgotada, &n.TotalArticulos) != nil {
 			continue
 		}
-		if isCCAA && !search.MatchAmbito(n.Ambito, ambito) {
+		if isCCAA && !search.MatchAmbitoNorm(n.Ambito, n.Titulo, ambito) {
 			continue
 		}
 		fPub := boe.FormatDateISO(n.FechaPublicacion)

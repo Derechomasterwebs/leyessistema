@@ -3,20 +3,19 @@
 <a href="/buscar?q={{urlquery .SearchQuery}}&ambito=all{{if .CaseDate}}&fecha={{.CaseDate}}{{end}}" class="toc-link {{if or (eq .AmbitoFilter "") (eq .AmbitoFilter "all")}}active{{end}}">Todos los ámbitos</a>
 <a href="/buscar?q={{urlquery .SearchQuery}}&ambito=estatal{{if .CaseDate}}&fecha={{.CaseDate}}{{end}}" class="toc-link {{if eq .AmbitoFilter "estatal"}}active{{end}}">Estatal</a>
 <a href="/buscar?q={{urlquery .SearchQuery}}&ambito=autonomico{{if .CCAAFilter}}&ccaa={{urlquery .CCAAFilter}}{{end}}{{if .CaseDate}}&fecha={{.CaseDate}}{{end}}" class="toc-link {{if eq .AmbitoFilter "autonomico"}}active{{end}}">Autonómico{{if .CCAAFilter}} ({{.CCAAFilter}}){{end}}</a>
-<a href="/buscar?q={{urlquery .SearchQuery}}&ambito=europeo{{if .CaseDate}}&fecha={{.CaseDate}}{{end}}" class="toc-link {{if eq .AmbitoFilter "europeo"}}active{{end}}">Europeo</a>
 {{end}}
 
 {{define "content"}}
 <section class="norma-header">
   <h1 class="norma-title">Resultados para «{{.SearchQuery}}»</h1>
   <p style="margin:0;color:var(--text-muted);font-size:0.9rem;">
-    Búsqueda inteligente (SQLite FTS5) · {{len .Result.Normas}} normas · {{len .Result.Articulos}} artículos
+    Búsqueda inteligente (SQLite FTS5) · {{len .Result.Normas}} normas · {{len .Result.Articulos}} artículos{{if and (eq .AmbitoFilter "autonomico") .CCAAFilter}} · Ámbito: <strong>Estatal + {{.CCAAFilter}}</strong>{{end}}
   </p>
   <p style="margin:8px 0 0;color:var(--text-muted);font-size:0.78rem;">
     Prueba: <a href="/buscar?q=art+1902+cc" class="search-tip-chip">art 1902 cc</a>
     <a href="/buscar?q=%22da%C3%B1o+moral%22" class="search-tip-chip">"daño moral"</a>
     <a href="/buscar?q=silencio+administrativo" class="search-tip-chip">silencio administrativo</a>
-    <a href="/buscar?q=rgpd" class="search-tip-chip">rgpd</a>
+    <a href="/buscar?q=art+59+et" class="search-tip-chip">art 59 et</a>
   </p>
 </section>
 

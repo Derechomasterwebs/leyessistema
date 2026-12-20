@@ -277,7 +277,7 @@ func (s *Service) searchNorms(ctx context.Context, rawQ string, words []string, 
 			&h.FechaVigencia, &h.VigenciaAgotada, &h.TotalArticulos); err != nil {
 			continue
 		}
-		if !matchAmbito(h.Ambito, ambitoFilter) {
+		if !MatchAmbitoNorm(h.Ambito, h.Titulo, ambitoFilter) {
 			continue
 		}
 		if caseDate != "" {
@@ -376,7 +376,7 @@ func (s *Service) searchArticlesFTS(ctx context.Context, ftsExpr, ambitoFilter, 
 			&h.BloqueSlug, &h.ArtSlug, &h.ArtTitulo, &snip, &rank); err != nil {
 			continue
 		}
-		if !matchAmbito(h.Ambito, ambitoFilter) {
+		if !MatchAmbitoNorm(h.Ambito, h.NormaTitulo, ambitoFilter) {
 			continue
 		}
 		if caseDate != "" {
@@ -662,13 +662,37 @@ func normPlain(s string) string {
 	return r.Replace(strings.ToLower(strings.TrimSpace(s)))
 }
 
-// MatchAmbito reports whether a norm's ambito matches the requested filter,
-// supporting "autonomico:<ccaa>" to include Estatal + Europeo + that CCAA.
-func MatchAmbito(ambito, filter string) bool {
-	return matchAmbito(ambito, filter)
+var ccaaKeywords = map[string][]string{
+	"andalucia":          {"andalucia", "junta de andalucia"},
+	"aragon":             {"aragon"},
+	"asturias":           {"asturias", "principado de asturias"},
+	"balears":            {"balears", "baleares"},
+	"canarias":           {"canarias"},
+	"cantabria":          {"cantabria"},
+	"castilla-la mancha": {"castilla-la mancha", "castilla la mancha"},
+	"castilla y leon":    {"castilla y leon"},
+	"cataluna":           {"cataluna", "catalunya", "generalitat de catalunya"},
+	"valenciana":         {"valenciana", "valencia", "comunitat valenciana", "generalidad valenciana"},
+	"extremadura":        {"extremadura"},
+	"galicia":            {"galicia"},
+	"la rioja":           {"la rioja", "rioja"},
+	"madrid":             {"madrid"},
+	"murcia":             {"murcia"},
+	"navarra":            {"navarra", "foral de navarra"},
+	"pais vasco":         {"pais vasco", "euskadi"},
+	"ceuta":              {"ceuta"},
+	"melilla":            {"melilla"},
 }
 
-func matchAmbito(ambito, filter string) bool {
+// MatchAmbito reports whether a norm's ambito matches the requested filter,
+// supporting "autonomico:<ccaa>" to include Estatal + that CCAA.
+func MatchAmbito(ambito, filter string) bool {
+	return MatchAmbitoNorm(ambito, "", filter)
+}
+
+// MatchAmbitoNorm checks both ambito and (for generic BOE "Autonómico" norms)
+// the norm title against the selected CCAA keywords.
+func MatchAmbitoNorm(ambito, titulo, filter string) bool {
 	if filter == "" || filter == "all" {
 		return true
 	}
@@ -679,8 +703,23 @@ func matchAmbito(ambito, filter string) bool {
 		if ccaa == "" {
 			return strings.Contains(a, "auton")
 		}
-		// What applies in a CCAA: statewide (Estatal) + EU (Europeo) + that CCAA's own norms.
-		return strings.Contains(a, "estatal") || strings.Contains(a, "europ") || strings.Contains(a, ccaa)
+		if strings.Contains(a, "estatal") || strings.Contains(a, "europ") || strings.Contains(a, ccaa) {
+			return true
+		}
+		// Real BOE records often store just "Autonómico" in ambito, with the CCAA in titulo.
+		if strings.Contains(a, "auton") && titulo != "" {
+			t := normPlain(titulo)
+			if kws, ok := ccaaKeywords[ccaa]; ok {
+				for _, kw := range kws {
+					if strings.Contains(t, kw) {
+						return true
+					}
+				}
+			} else if strings.Contains(t, ccaa) {
+				return true
+			}
+		}
+		return false
 	}
 	switch f {
 	case "estatal":
@@ -692,6 +731,10 @@ func matchAmbito(ambito, filter string) bool {
 	default:
 		return true
 	}
+}
+
+func matchAmbito(ambito, filter string) bool {
+	return MatchAmbitoNorm(ambito, "", filter)
 }
 
 func sanitizeSnippet(snip string) string {
