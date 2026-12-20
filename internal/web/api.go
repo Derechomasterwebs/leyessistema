@@ -344,23 +344,56 @@ func (s *Server) handleAPINormaIndice(w http.ResponseWriter, r *http.Request, id
 
 func (s *Server) handleAPIConcordancias(w http.ResponseWriter, r *http.Request, idBoe, artSlug string) {
 	ctx := r.Context()
-	// Outgoing citations from this article
+	// Outgoing citations from this article (same or other laws)
 	citas := make([]map[string]string, 0)
 	cRows, err := s.db.SQL().QueryContext(ctx,
-		`SELECT r.destino_id_boe, r.destino_art_slug, r.texto, COALESCE(n.titulo, r.destino_id_boe)
+		`SELECT r.destino_id_boe, r.destino_art_slug, r.texto,
+		        COALESCE(n.titulo, r.destino_id_boe),
+		        COALESCE(a.bloque_slug, 'title1'),
+		        COALESCE(a.titulo, '')
 		 FROM remisiones_articulos r
 		 LEFT JOIN normas n ON n.id_boe = r.destino_id_boe
-		 WHERE r.origen_id_boe=? AND r.origen_art_slug=?`, idBoe, artSlug)
+		 LEFT JOIN articulos a ON a.id_boe = r.destino_id_boe AND a.slug = r.destino_art_slug
+		 WHERE r.origen_id_boe=? AND r.origen_art_slug=?
+		 ORDER BY (r.destino_id_boe = ?) DESC, r.destino_id_boe ASC, r.destino_art_slug ASC
+		 LIMIT 60`, idBoe, artSlug, idBoe)
 	if err == nil {
 		for cRows.Next() {
-			var dID, dArt, txt, dTit string
-			if cRows.Scan(&dID, &dArt, &txt, &dTit) == nil {
+			var dID, dArt, txt, dTit, dBloque, dArtTit string
+			if cRows.Scan(&dID, &dArt, &txt, &dTit, &dBloque, &dArtTit) == nil {
 				citas = append(citas, map[string]string{
-					"idBoe": dID, "articulo": dArt, "texto": txt, "tituloDestino": dTit,
+					"idBoe": dID, "articulo": dArt, "texto": txt,
+					"tituloDestino": dTit, "bloqueDestino": dBloque, "tituloArticulo": dArtTit,
 				})
 			}
 		}
 		_ = cRows.Close()
+	}
+
+	// Incoming citations from other articles (same or other laws) pointing to THIS article
+	citadoPorArts := make([]map[string]string, 0)
+	inRows, err := s.db.SQL().QueryContext(ctx,
+		`SELECT r.origen_id_boe, r.origen_art_slug, r.texto,
+		        COALESCE(n.titulo, r.origen_id_boe),
+		        COALESCE(a.bloque_slug, 'title1'),
+		        COALESCE(a.titulo, r.origen_art_slug)
+		 FROM remisiones_articulos r
+		 LEFT JOIN normas n ON n.id_boe = r.origen_id_boe
+		 LEFT JOIN articulos a ON a.id_boe = r.origen_id_boe AND a.slug = r.origen_art_slug
+		 WHERE r.destino_id_boe=? AND r.destino_art_slug=?
+		 ORDER BY (r.origen_id_boe = ?) DESC, r.origen_id_boe ASC, r.origen_art_slug ASC
+		 LIMIT 60`, idBoe, artSlug, idBoe)
+	if err == nil {
+		for inRows.Next() {
+			var oID, oArt, txt, oTit, oBloque, oArtTit string
+			if inRows.Scan(&oID, &oArt, &txt, &oTit, &oBloque, &oArtTit) == nil {
+				citadoPorArts = append(citadoPorArts, map[string]string{
+					"idBoe": oID, "articulo": oArt, "texto": txt,
+					"tituloOrigen": oTit, "bloqueOrigen": oBloque, "tituloArticulo": oArtTit,
+				})
+			}
+		}
+		_ = inRows.Close()
 	}
 
 	salientes := make([]map[string]string, 0)
@@ -394,9 +427,10 @@ func (s *Server) handleAPIConcordancias(w http.ResponseWriter, r *http.Request, 
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"citasArticulo":  citas,
-		"citasSalientes": salientes,
-		"citadaPor":      citadaPor,
+		"citasArticulo":      citas,
+		"citadoPorArticulos": citadoPorArts,
+		"citasSalientes":     salientes,
+		"citadaPor":          citadaPor,
 	})
 }
 

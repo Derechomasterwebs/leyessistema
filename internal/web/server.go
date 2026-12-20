@@ -502,7 +502,9 @@ func (s *Server) handleNormaPage(w http.ResponseWriter, r *http.Request, idBoe, 
 				ternary(a.EsDerogado, "derogado", ""), html.EscapeString(a.Slug), html.EscapeString(a.Titulo),
 				html.EscapeString(a.Titulo), html.EscapeString(a.BadgeClase), html.EscapeString(a.BadgeTexto))
 			if a.ConcordanciasCount > 0 {
-				fmt.Fprintf(w, `<button type="button" class="art-btn has-data btn-concordancias" data-id-boe="%s" data-art="%s">Concordancias (%d)</button>`, html.EscapeString(idBoe), html.EscapeString(a.Slug), a.ConcordanciasCount)
+				fmt.Fprintf(w, `<button type="button" class="art-btn has-data btn-concordancias" data-id-boe="%s" data-art="%s" title="Ver artículos y leyes relacionados">Relaciones (%d)</button>`, html.EscapeString(idBoe), html.EscapeString(a.Slug), a.ConcordanciasCount)
+			} else {
+				fmt.Fprintf(w, `<button type="button" class="art-btn btn-concordancias" data-id-boe="%s" data-art="%s" title="Ver artículos y leyes relacionados">Relaciones</button>`, html.EscapeString(idBoe), html.EscapeString(a.Slug))
 			}
 			if !a.EsDerogado {
 				fmt.Fprintf(w, `<button type="button" class="art-btn btn-copy-cita" data-id-boe="%s" data-norma-titulo="%s">Citar</button>`, html.EscapeString(idBoe), html.EscapeString(norma.Titulo))
@@ -1062,10 +1064,14 @@ func (s *Server) loadArticuloViews(ctx context.Context, norma normaRow, bloqueSl
 		list = list[:limit]
 	}
 
-	// Count concordancias per article in one query
+	// Count outgoing + incoming concordancias per article in one query
 	concCounts := map[string]int{}
 	cRows, err := s.db.SQL().QueryContext(ctx,
-		`SELECT origen_art_slug, COUNT(*) FROM remisiones_articulos WHERE origen_id_boe=? GROUP BY origen_art_slug`, norma.IDBOE)
+		`SELECT slug, SUM(cnt) FROM (
+		   SELECT origen_art_slug AS slug, COUNT(*) AS cnt FROM remisiones_articulos WHERE origen_id_boe=? GROUP BY origen_art_slug
+		   UNION ALL
+		   SELECT destino_art_slug AS slug, COUNT(*) AS cnt FROM remisiones_articulos WHERE destino_id_boe=? GROUP BY destino_art_slug
+		 ) GROUP BY slug`, norma.IDBOE, norma.IDBOE)
 	if err == nil {
 		for cRows.Next() {
 			var sl string

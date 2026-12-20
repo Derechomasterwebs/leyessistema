@@ -76,9 +76,7 @@
           {{if .ReformaPendHuman}}<span class="tag vacatio">Modificado · En vigor desde {{.ReformaPendHuman}}</span>{{end}}
         </div>
         <div class="articulo-actions">
-          {{if gt .ConcordanciasCount 0}}
-            <button type="button" class="art-btn has-data btn-concordancias" data-id-boe="{{$.Norma.IDBOE}}" data-art="{{.Slug}}">Concordancias ({{.ConcordanciasCount}})</button>
-          {{end}}
+          <button type="button" class="art-btn {{if gt .ConcordanciasCount 0}}has-data {{end}}btn-concordancias" data-id-boe="{{$.Norma.IDBOE}}" data-art="{{.Slug}}" title="Ver artículos y leyes relacionados (salientes y entrantes)">Relaciones{{if gt .ConcordanciasCount 0}} ({{.ConcordanciasCount}}){{end}}</button>
           {{if not .EsDerogado}}
             <button type="button" class="art-btn btn-copy-cita" data-id-boe="{{$.Norma.IDBOE}}" data-norma-titulo="{{$.Norma.Titulo}}">Citar</button>
           {{end}}

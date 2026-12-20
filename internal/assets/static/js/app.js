@@ -73,7 +73,7 @@
     const drawer = document.getElementById("drawer");
     if (!drawer) return;
     drawer.hidden = false;
-    drawer.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;"><strong>Concordancias (${escapeHtml(artSlug)})</strong><button id="btn-close-drawer" class="icon-btn" aria-label="Cerrar">✕</button></div><p style="font-size:0.84rem;color:var(--text-muted);">Cargando desde servidor...</p>`;
+    drawer.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;"><strong>Relaciones (${escapeHtml(artSlug)})</strong><button id="btn-close-drawer" class="icon-btn" aria-label="Cerrar">✕</button></div><p style="font-size:0.84rem;color:var(--text-muted);">Cargando desde servidor...</p>`;
     const bindClose = () => {
       const btn = document.getElementById("btn-close-drawer");
       if (btn) btn.onclick = () => { drawer.hidden = true; };
@@ -85,31 +85,43 @@
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
       const citas = data.citasArticulo || [];
+      const entrantes = data.citadoPorArticulos || [];
       const salientes = data.citasSalientes || [];
       const citadaPor = data.citadaPor || [];
 
+      const renderArtLink = (item, isIncoming) => {
+        const num = String(item.articulo || "").replace(/^art-/, "");
+        const bloque = (isIncoming ? item.bloqueOrigen : item.bloqueDestino) || "title1";
+        const sameLaw = item.idBoe === idBoe;
+        const href = sameLaw
+          ? `/l/${encodeURIComponent(item.idBoe)}/${encodeURIComponent(bloque)}#art=${encodeURIComponent(num)}`
+          : `/l/${encodeURIComponent(item.idBoe)}/${encodeURIComponent(bloque)}#art=${encodeURIComponent(num)}`;
+        const badge = sameLaw ? `<span class="tag">Misma ley</span>` : `<span class="tag">${escapeHtml(item.idBoe)}</span>`;
+        const tit = isIncoming ? (item.tituloArticulo || item.texto || item.articulo) : (item.texto || item.tituloArticulo || item.articulo);
+        const lawTit = isIncoming ? (item.tituloOrigen || item.idBoe) : (item.tituloDestino || item.idBoe);
+        return `<a href="${href}" class="toc-link">${badge} <strong>${escapeHtml(tit)}</strong><br><span style="font-size:0.76rem;color:var(--text-muted);">${escapeHtml(lawTit)}</span></a>`;
+      };
+
       drawer.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-          <strong>Concordancias (${escapeHtml(artSlug)})</strong>
-          <button id="btn-close-drawer" class="icon-btn" aria-label="Cerrar concordancias">✕</button>
+          <strong>Relaciones (${escapeHtml(artSlug)})</strong>
+          <button id="btn-close-drawer" class="icon-btn" aria-label="Cerrar relaciones">✕</button>
         </div>
-        <div class="sidebar-section-title">Preceptos citados en este artículo (${citas.length})</div>
-        ${citas.length ? citas.map((c) => {
-          const num = String(c.articulo || "").replace(/^art-/, "");
-          const href = c.idBoe === idBoe ? `#art=${encodeURIComponent(num)}` : `/l/${encodeURIComponent(c.idBoe)}/title1#art=${encodeURIComponent(num)}`;
-          return `<a href="${href}" class="toc-link"><strong>${escapeHtml(c.texto)}</strong><br><span style="font-size:0.76rem;color:var(--text-muted);">${escapeHtml(c.tituloDestino || c.idBoe)}</span></a>`;
-        }).join("") : `<p style="font-size:0.84rem;color:var(--text-muted);">Sin remisiones directas detectadas.</p>`}
+        <div class="sidebar-section-title">↗ Señala a otros artículos (${citas.length})</div>
+        ${citas.length ? citas.map((c) => renderArtLink(c, false)).join("") : `<p style="font-size:0.84rem;color:var(--text-muted);">No señala directamente a otros artículos.</p>`}
+        <div class="sidebar-section-title" style="margin-top:20px;">↙ Artículos que señalan a este (${entrantes.length})</div>
+        ${entrantes.length ? entrantes.map((c) => renderArtLink(c, true)).join("") : `<p style="font-size:0.84rem;color:var(--text-muted);">Ningún otro artículo indexado señala directamente a este precepto.</p>`}
+        <div class="sidebar-section-title" style="margin-top:20px;">Leyes que modifican o citan esta norma (${citadaPor.length})</div>
+        ${citadaPor.length ? citadaPor.map((ref) => `<a href="/l/${encodeURIComponent(ref.idBoe)}/title1" class="toc-link"><span class="tag">${escapeHtml(ref.relacion)}</span> ${escapeHtml(ref.idBoe)}<br><span style="font-size:0.76rem;color:var(--text-muted);">${escapeHtml(ref.titulo || "")}</span></a>`).join("")
+        : `<p style="font-size:0.84rem;color:var(--text-muted);">Sin referencias posteriores registradas aún.</p>`}
         ${salientes.length ? `
           <div class="sidebar-section-title" style="margin-top:20px;">Normas modificadas o citadas por esta ley (${salientes.length})</div>
           ${salientes.map((ref) => `<a href="/l/${encodeURIComponent(ref.idBoe)}/title1" class="toc-link"><span class="tag">${escapeHtml(ref.relacion)}</span> ${escapeHtml(ref.idBoe)}<br><span style="font-size:0.76rem;color:var(--text-muted);">${escapeHtml(ref.titulo || "")}</span></a>`).join("")}
         ` : ""}
-        <div class="sidebar-section-title" style="margin-top:20px;">Normas que modifican o citan esta ley (${citadaPor.length})</div>
-        ${citadaPor.length ? citadaPor.map((ref) => `<a href="/l/${encodeURIComponent(ref.idBoe)}/title1" class="toc-link"><span class="tag">${escapeHtml(ref.relacion)}</span> ${escapeHtml(ref.idBoe)}<br><span style="font-size:0.76rem;color:var(--text-muted);">${escapeHtml(ref.titulo || "")}</span></a>`).join("")
-        : `<p style="font-size:0.84rem;color:var(--text-muted);">Sin referencias posteriores registradas aún.</p>`}
       `;
       bindClose();
     } catch {
-      drawer.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;"><strong>Concordancias</strong><button id="btn-close-drawer" class="icon-btn">✕</button></div><p style="font-size:0.84rem;color:var(--danger);">No se pudieron cargar las concordancias.</p>`;
+      drawer.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;"><strong>Relaciones</strong><button id="btn-close-drawer" class="icon-btn">✕</button></div><p style="font-size:0.84rem;color:var(--danger);">No se pudieron cargar las relaciones.</p>`;
       bindClose();
     }
   }
