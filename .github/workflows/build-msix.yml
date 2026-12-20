@@ -1,7 +1,12 @@
-name: Empaquetar y Probar MSIX (Edge WebView2) para Microsoft Store
+name: Empaquetar y Verificar MSIX (Edge WebView2) para Microsoft Store
 
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Versión MSIX opcional (ej. 1.0.3.0; vacío = usa AppxManifest.xml)"
+        required: false
+        type: string
 
 jobs:
   build-msix:
@@ -21,6 +26,38 @@ jobs:
           Copy-Item internal\assets\static\icons\windows\Square150x150Logo.scale-100.png build_pkg\Assets\Square150x150Logo.png -Force
           Copy-Item internal\assets\static\icons\windows\Square44x44Logo.scale-100.png build_pkg\Assets\Square44x44Logo.png -Force
           Copy-Item internal\assets\static\icons\windows\Wide310x150Logo.scale-100.png build_pkg\Assets\Wide310x150Logo.png -Force
+
+          $ver = "${{ github.event.inputs.version }}".Trim()
+          if ($ver) {
+            if ($ver -notmatch '^\d+\.\d+\.\d+\.\d+$') {
+              throw "Formato de versión inválido '$ver'. Usa X.Y.Z.W (ej. 1.0.3.0)."
+            }
+            [xml]$xml = Get-Content build_pkg\AppxManifest.xml -Raw
+            $xml.Package.Identity.Version = $ver
+            $xml.Save((Resolve-Path build_pkg\AppxManifest.xml).Path)
+            Write-Host "AppxManifest.xml actualizado a versión $ver"
+          }
+
+      - name: Verificar manifiesto y binarios antes de empaquetar
+        shell: pwsh
+        run: |
+          [xml]$manifest = Get-Content build_pkg\AppxManifest.xml -Raw
+          Write-Host "Identidad:" $manifest.Package.Identity.Name "v" $manifest.Package.Identity.Version
+          $required = @(
+            "build_pkg\AppxManifest.xml",
+            "build_pkg\app\bcloud-portal.exe",
+            "build_pkg\app\Microsoft.Web.WebView2.Core.dll",
+            "build_pkg\app\Microsoft.Web.WebView2.WinForms.dll",
+            "build_pkg\Assets\StoreLogo.png",
+            "build_pkg\Assets\Square150x150Logo.png",
+            "build_pkg\Assets\Square44x44Logo.png",
+            "build_pkg\Assets\Wide310x150Logo.png"
+          )
+          foreach ($f in $required) {
+            if (-not (Test-Path $f)) { throw "Falta archivo requerido: $f" }
+          }
+          $loader = Get-ChildItem build_pkg\app -Recurse -Filter "WebView2Loader.dll"
+          if (-not $loader) { throw "Falta WebView2Loader.dll en build_pkg\app" }
 
       - name: Empaquetar MSIX con makeappx
         shell: pwsh

@@ -12,7 +12,7 @@ namespace BcloudPortal
 {
     internal static class Program
     {
-        private const string StartUrl = "https://bcloud.es.eu.org/index.html";
+        private const string StartUrl = "https://bcloud.es.eu.org/";
         private const string AllowedHost = "bcloud.es.eu.org";
 
         [DllImport("user32.dll")]
@@ -149,7 +149,7 @@ namespace BcloudPortal
 
                 _webView.CoreWebView2.Settings.IsStatusBarEnabled = false;
                 _webView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
-                _webView.CoreWebView2.Settings.AreDevToolsEnabled = true;
+                _webView.CoreWebView2.Settings.AreDevToolsEnabled = !string.IsNullOrEmpty(_selfTestDir);
                 _webView.CoreWebView2.Settings.IsZoomControlEnabled = true;
 
                 _webView.CoreWebView2.NewWindowRequested += OnNewWindowRequested;
@@ -165,10 +165,10 @@ namespace BcloudPortal
                         : Path.GetFullPath(configuredSiteRoot);
                     string[] requiredFiles =
                     {
-                        "index.html",
                         "sw.js",
                         "manifest.json",
-                        "app-pwa.js"
+                        Path.Combine("static", "js", "app-pwa.js"),
+                        Path.Combine("static", "js", "app-ai.js")
                     };
                     foreach (string file in requiredFiles)
                     {
@@ -218,6 +218,11 @@ namespace BcloudPortal
             {
                 e.Handled = true;
                 _webView.CoreWebView2.Navigate(e.Uri);
+            }
+            else if (string.Equals(targetUri.Host, "oauth.telegram.org", StringComparison.OrdinalIgnoreCase))
+            {
+                // Keep Telegram Login Widget popup inside WebView2 so window.opener.postMessage works.
+                e.Handled = false;
             }
             else if (targetUri.Scheme == Uri.UriSchemeHttp || targetUri.Scheme == Uri.UriSchemeHttps)
             {
