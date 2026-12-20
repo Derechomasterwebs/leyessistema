@@ -58,3 +58,6 @@ sudo leyesserver backup /var/backups/leyes-$(date +%F).db
 - `/l/{idBoe}/pdf` — PDF A4 generado en servidor (cacheado por norma y fecha).
 - `/novedades`, `/tablon`, `/jurisprudencia/{id}`, `/admin`.
 - `/api/v1/catalogo.json`, `/api/v1/novedades.json`, `/api/v1/tablon`, `/api/v1/search`, `/api/v1/normas/{idBoe}.json`, `/api/v1/normas/{idBoe}/offline-bundle`, `/leyes/{idBoe}/{bloque}.md`, `/openapi.json`, `/llms.txt`, `/sitemap.xml`, `/health`.
+
+
+© 2026 Manuel Bernal Carvajal. Todos los derechos reservados. Se autoriza la reproducción y el uso exclusivamente personal y sin fines de lucro, siempre que no se realicen obras derivadas ni modificaciones sobre el material original sin el permiso expreso y por escrito del titular.
