@@ -119,13 +119,18 @@
     const ma = midA.length;
     const mb = midB.length;
 
-    const out = [];
-    for (let i = 0; i < start; i++) out.push(esc(a[i]));
+    const ops = []; // { type: 'eq' | 'ins' | 'del', words: [] }
+    const pushOp = (type, word) => {
+      const last = ops[ops.length - 1];
+      if (last && last.type === type) last.words.push(word);
+      else ops.push({ type, words: [word] });
+    };
+
+    for (let i = 0; i < start; i++) pushOp("eq", a[i]);
 
     if (ma * mb > 180000) {
-      // Fallback for unusually huge edits
-      if (ma) out.push(`<del class="lex-diff-del">${esc(midA.join(" "))}</del>`);
-      if (mb) out.push(`<ins class="lex-diff-ins">${esc(midB.join(" "))}</ins>`);
+      for (let i = 0; i < ma; i++) pushOp("del", midA[i]);
+      for (let j = 0; j < mb; j++) pushOp("ins", midB[j]);
     } else {
       const dp = Array.from({ length: ma + 1 }, () => new Uint16Array(mb + 1));
       for (let i = ma - 1; i >= 0; i--) {
@@ -138,23 +143,29 @@
       let j = 0;
       while (i < ma && j < mb) {
         if (midA[i] === midB[j]) {
-          out.push(esc(midA[i]));
+          pushOp("eq", midA[i]);
           i++;
           j++;
         } else if (dp[i + 1][j] >= dp[i][j + 1]) {
-          out.push(`<del class="lex-diff-del">${esc(midA[i])}</del>`);
+          pushOp("del", midA[i]);
           i++;
         } else {
-          out.push(`<ins class="lex-diff-ins">${esc(midB[j])}</ins>`);
+          pushOp("ins", midB[j]);
           j++;
         }
       }
-      while (i < ma) { out.push(`<del class="lex-diff-del">${esc(midA[i])}</del>`); i++; }
-      while (j < mb) { out.push(`<ins class="lex-diff-ins">${esc(midB[j])}</ins>`); j++; }
+      while (i < ma) { pushOp("del", midA[i]); i++; }
+      while (j < mb) { pushOp("ins", midB[j]); j++; }
     }
 
-    for (let k = endA + 1; k < m; k++) out.push(esc(a[k]));
-    return out.join(" ");
+    for (let k = endA + 1; k < m; k++) pushOp("eq", a[k]);
+
+    return ops.map((op) => {
+      const txt = esc(op.words.join(" "));
+      if (op.type === "ins") return `<ins class="lex-diff-ins">${txt}</ins>`;
+      if (op.type === "del") return `<del class="lex-diff-del">${txt}</del>`;
+      return txt;
+    }).join(" ");
   }
 
   function parseHistoryVersions(detEl) {

@@ -62,17 +62,66 @@
     return Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
   }
 
+  const SVG = {
+    collapse: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m13 17 5-5-5-5M6 17l5-5-5-5"/></svg>`,
+    expand:   `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m11 17-5-5 5-5M18 17l-5-5 5-5"/></svg>`,
+    ai:       `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.3L19 10.2l-5.1 1.9L12 17.4l-1.9-5.3L5 10.2l5.1-1.9L12 3z"/><path d="M19 3v3M20.5 4.5h-3"/></svg>`,
+    layers:   `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="12" height="12" rx="2"/><path d="M8 20h10a2 2 0 0 0 2-2V8"/></svg>`,
+    plus:     `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>`,
+    bookmark: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4h12a1 1 0 0 1 1 1v16l-7-4-7 4V5a1 1 0 0 1 1-1z"/></svg>`,
+    download: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>`,
+    user:     `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-3.8 3.6-6 8-6s8 2.2 8 6"/></svg>`,
+    home:     `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6h-5v6H4a1 1 0 0 1-1-1z"/></svg>`,
+    search:   `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>`,
+    news:     `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5z"/><path d="M8 9h8M8 13h8M8 17h4"/></svg>`,
+    shield:   `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 6v6c0 5 3.4 8.5 8 9 4.6-.5 8-4 8-9V6l-8-3z"/></svg>`,
+  };
+
+  function tabCanonicalKey(t) {
+    const idBoe = String(t.idBoe || "").toUpperCase();
+    if (idBoe && /^BOE-[A-Z]-\d{4}-\d+$/.test(idBoe)) return "law:" + idBoe;
+    const raw = safeRelUrl(t.url || "/");
+    const mLaw = raw.match(/^\/l\/(BOE-[A-Z]-\d{4}-\d+)/i);
+    if (mLaw) return "law:" + mLaw[1].toUpperCase();
+    const path = raw.split("?")[0].split("#")[0].replace(/\/+$/, "") || "/";
+    return "path:" + path;
+  }
+
+  function dedupeTabs(list, preferredActiveId) {
+    const out = [];
+    const seenIds = new Set();
+    const seenKeys = new Map();
+    for (const raw of list) {
+      if (!raw || !raw.url) continue;
+      const t = { ...raw, url: safeRelUrl(raw.url) };
+      const key = tabCanonicalKey(t);
+      if (seenKeys.has(key)) {
+        const idx = seenKeys.get(key);
+        if (t.id === preferredActiveId || (!out[idx].active && t.active)) {
+          out[idx] = { ...out[idx], ...t };
+        }
+        continue;
+      }
+      if (!t.id || seenIds.has(t.id)) {
+        t.id = genId();
+      }
+      seenIds.add(t.id);
+      seenKeys.set(key, out.length);
+      out.push(t);
+    }
+    return out.slice(0, MAX_TABS);
+  }
+
   function tabAbbrev(t) {
     const u = String(t.url || "");
     const tit = String(t.title || "").trim();
-    if (u === "/" || tit === "Inicio") return "🏠";
-    if (u.startsWith("/buscar")) return "🔎";
-    if (u.startsWith("/novedades")) return "🆕";
-    if (u.startsWith("/tablon")) return "📋";
-    if (u.startsWith("/privacidad")) return "🛡";
+    if (u === "/" || tit === "Inicio") return "INICIO";
+    if (u.startsWith("/buscar")) return "BUSCAR";
+    if (u.startsWith("/novedades")) return "NOV";
+    if (u.startsWith("/tablon")) return "TAB";
+    if (u.startsWith("/privacidad")) return "PRIV";
     if (u.startsWith("/sentencias/")) return "ST";
     if (u.startsWith("/jurisprudencia/")) return "TS";
-    // Common Spanish code shortcuts
     const lower = tit.toLowerCase();
     if (lower.includes("constitución española")) return "CE";
     if (lower.includes("código civil")) return "CC";
@@ -88,6 +137,11 @@
     if (lower.includes("jurisdicción contencioso")) return "LJCA";
     if (lower.includes("protección de datos")) return "LOPD";
     if (lower.includes("poder judicial")) return "LOPJ";
+    if (lower.includes("arrendamientos urbanos")) return "LAU";
+    if (lower.includes("propiedad horizontal")) return "LPH";
+    if (lower.includes("hipotecaria")) return "LH";
+    if (lower.includes("concursal")) return "TRLC";
+    if (lower.includes("sociedades de capital")) return "LSC";
     const mNum = tit.match(/\b(\d{1,3})\/\d{4}\b/);
     if (mNum) return "L" + mNum[1];
     const clean = tit.replace(/[^A-Za-zÁÉÍÓÚÑáéíóúñ0-9\s]/g, "").trim();
@@ -98,6 +152,15 @@
     return "§";
   }
 
+  function tabChipContent(t) {
+    const ab = tabAbbrev(t);
+    if (ab === "INICIO") return SVG.home;
+    if (ab === "BUSCAR") return SVG.search;
+    if (ab === "NOV" || ab === "TAB") return SVG.news;
+    if (ab === "PRIV") return SVG.shield;
+    return `<span>${esc(ab)}</span>`;
+  }
+
   function currentPageMeta() {
     const url = safeRelUrl(window.location.pathname + window.location.search + window.location.hash);
     const marker = document.getElementById("norma-meta-marker");
@@ -106,10 +169,10 @@
     const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
     let title = (document.title || "Inicio").split("|")[0].split("—")[0].trim();
     if (marker && marker.dataset.titulo) {
-      title = marker.dataset.titulo.slice(0, 60);
+      title = marker.dataset.titulo.trim().slice(0, 140);
     }
     if (window.location.pathname === "/") title = "Inicio";
-    else if (window.location.pathname === "/buscar") title = "Buscar: " + (params.get("q") || "").slice(0, 22);
+    else if (window.location.pathname === "/buscar") title = "Buscar: " + (params.get("q") || "").slice(0, 32);
     else if (window.location.pathname === "/novedades") title = "Novedades";
     else if (window.location.pathname === "/tablon") title = "Tablón";
     return {
@@ -126,8 +189,11 @@
     try {
       const t = JSON.parse(localStorage.getItem(TABS_KEY) || "null");
       if (t && Array.isArray(t.tabs)) {
-        state.tabs = t.tabs.slice(0, MAX_TABS);
         state.activeTabId = t.activeTabId || "";
+        state.tabs = dedupeTabs(t.tabs, state.activeTabId);
+        if (!state.tabs.some((x) => x.id === state.activeTabId) && state.tabs.length) {
+          state.activeTabId = state.tabs[0].id;
+        }
       }
     } catch {}
     try {
@@ -196,12 +262,10 @@
         const td = await tr.json();
         const serverTabs = Array.isArray(td.tabs) ? td.tabs : [];
         if (serverTabs.length > 0) {
-          const seen = new Set(state.tabs.map((x) => x.url));
-          for (const st of serverTabs) {
-            if (!seen.has(st.url) && state.tabs.length < MAX_TABS) {
-              state.tabs.push(st);
-              seen.add(st.url);
-            }
+          // Deduplicate strictly by canonical key (law ID or pathname) so duplicates never pile up.
+          state.tabs = dedupeTabs([...state.tabs, ...serverTabs], state.activeTabId);
+          if (!state.tabs.some((x) => x.id === state.activeTabId) && state.tabs.length) {
+            state.activeTabId = state.tabs[0].id;
           }
           renderTabs();
         }
@@ -246,9 +310,17 @@
     } catch {}
   }
 
-  // Always update the CURRENT active tab on normal page navigation (never auto-spawn a tab).
+  // Always update the CURRENT active tab on normal page navigation (or focus existing tab for same law).
   function ensureCurrentTab() {
     const meta = currentPageMeta();
+    const key = tabCanonicalKey(meta);
+    const sameTab = state.tabs.find((t) => tabCanonicalKey(t) === key);
+    if (sameTab) {
+      state.activeTabId = sameTab.id;
+      Object.assign(sameTab, meta);
+      saveLocalTabs();
+      return;
+    }
     const existing = state.tabs.find((t) => t.id === state.activeTabId);
     if (existing) {
       Object.assign(existing, meta);
@@ -273,18 +345,18 @@
   bar.setAttribute("aria-label", "Barra lateral de pestañas, marcadores, cuenta e IA");
   bar.innerHTML = `
     <div class="lex-rail-top">
-      <button type="button" class="lex-bar-btn lex-collapse-btn" id="lex-btn-collapse-rail" title="Ocultar barra lateral">»</button>
-      <button type="button" class="lex-bar-btn lex-ai-dock-btn" id="lex-btn-ai-dock" title="Asistente IA">✨<span class="lex-btn-text"> IA</span></button>
-      <button type="button" class="lex-bar-btn" id="lex-btn-tabs-pop" title="Pestañas abiertas">📑<span class="lex-bar-badge" id="lex-tabs-count">1</span></button>
+      <button type="button" class="lex-bar-btn lex-collapse-btn" id="lex-btn-collapse-rail" title="Ocultar barra lateral">${SVG.collapse}</button>
+      <button type="button" class="lex-bar-btn lex-ai-dock-btn" id="lex-btn-ai-dock" title="Asistente IA">${SVG.ai}<span class="lex-btn-text"> IA</span></button>
+      <button type="button" class="lex-bar-btn" id="lex-btn-tabs-pop" title="Pestañas abiertas">${SVG.layers}<span class="lex-bar-badge" id="lex-tabs-count">1</span></button>
     </div>
     <div class="lex-bar-divider"></div>
     <div class="lex-tabs-scroll" id="lex-tabs-scroll"></div>
-    <button type="button" class="lex-bar-btn" id="lex-btn-new-tab" title="Abrir nueva pestaña">+</button>
+    <button type="button" class="lex-bar-btn" id="lex-btn-new-tab" title="Abrir nueva pestaña">${SVG.plus}</button>
     <div class="lex-bar-divider"></div>
     <div class="lex-rail-bottom">
-      <button type="button" class="lex-bar-btn" id="lex-btn-bookmarks" title="Marcadores internos">★<span class="lex-btn-text"> Marcadores</span></button>
-      <button type="button" class="lex-bar-btn" id="lex-btn-pdf-dock" title="Descargas PDF en cola" hidden>📄<span class="lex-bar-badge" id="lex-pdf-count">0</span></button>
-      <button type="button" class="lex-bar-btn" id="lex-btn-account" title="Cuenta Telegram (sincronización, avisos y PDF)">👤<span class="lex-btn-text"> Cuenta</span></button>
+      <button type="button" class="lex-bar-btn" id="lex-btn-bookmarks" title="Marcadores internos">${SVG.bookmark}<span class="lex-btn-text"> Marcadores</span></button>
+      <button type="button" class="lex-bar-btn" id="lex-btn-pdf-dock" title="Descargas PDF en cola" hidden>${SVG.download}<span class="lex-bar-badge" id="lex-pdf-count">0</span></button>
+      <button type="button" class="lex-bar-btn" id="lex-btn-account" title="Cuenta Telegram">${SVG.user}<span class="lex-btn-text"> Cuenta</span></button>
     </div>
   `;
 
@@ -293,7 +365,7 @@
   expandBtn.type = "button";
   expandBtn.title = "Mostrar barra lateral";
   expandBtn.setAttribute("aria-label", "Mostrar barra lateral");
-  expandBtn.textContent = "«";
+  expandBtn.innerHTML = SVG.expand;
 
   const popover = document.createElement("div");
   popover.id = "lex-workspace-popover";
@@ -523,10 +595,9 @@
 
     sc.innerHTML = state.tabs.map((t) => {
       const active = t.id === state.activeTabId;
-      const abbr = tabAbbrev(t);
       return `
         <div class="lex-tab-chip ${active ? "active" : ""}" data-tab-id="${esc(t.id)}" title="${esc(t.title || t.url)}">
-          <span>${esc(abbr)}</span>
+          ${tabChipContent(t)}
           ${state.tabs.length > 1 ? `<button type="button" class="lex-tab-close" data-close-id="${esc(t.id)}" aria-label="Cerrar pestaña">×</button>` : ""}
         </div>`;
     }).join("");
@@ -854,11 +925,11 @@
     if (isLoggedIn()) {
       const name = state.me.user.firstName || state.me.user.username || "Cuenta";
       const init = name.slice(0, 1).toUpperCase();
-      btn.innerHTML = `<span style="font-weight:700;font-size:0.84rem;">${esc(init)}</span><span class="lex-online-dot"></span>`;
+      btn.innerHTML = `<span class="lex-account-avatar">${esc(init)}</span><span class="lex-online-dot"></span>`;
       btn.title = `Conectado como ${name} (Telegram)`;
     } else {
-      btn.innerHTML = `👤`;
-      btn.title = "Iniciar sesión gratis con Telegram (sincronizar pestañas, marcadores, avisos y PDF)";
+      btn.innerHTML = SVG.user;
+      btn.title = "Iniciar sesión con Telegram (sincronizar pestañas, marcadores, avisos y PDF)";
     }
   }
 
