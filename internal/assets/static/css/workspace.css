@@ -70,6 +70,21 @@ body.has-lex-bar .articulo-card {
   body.has-lex-bar.lex-rail-collapsed #btn-scroll-top {
     right: 18px !important;
   }
+  @media (min-width: 1280px) {
+    body.has-lex-bar.ai-docked #workspace {
+      margin-right: 508px;
+      transition: margin-right 0.2s ease;
+    }
+    body.has-lex-bar.lex-rail-collapsed.ai-docked #workspace {
+      margin-right: 460px;
+    }
+    body.has-lex-bar.ai-docked #btn-scroll-top {
+      right: 524px !important;
+    }
+    body.has-lex-bar.lex-rail-collapsed.ai-docked #btn-scroll-top {
+      right: 476px !important;
+    }
+  }
 
   #lex-tabs-bar {
     position: fixed;
