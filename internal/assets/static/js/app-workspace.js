@@ -383,11 +383,17 @@
   subtleToast.id = "lex-subtle-toast";
   subtleToast.hidden = true;
 
+  const navProgress = document.createElement("div");
+  navProgress.id = "lex-nav-progress";
+  navProgress.setAttribute("aria-hidden", "true");
+
   function applyRailCollapsed() {
+    document.documentElement.classList.toggle("lex-pre-rail-collapsed", state.railCollapsed);
     document.body.classList.toggle("lex-rail-collapsed", state.railCollapsed);
   }
 
   function mount() {
+    document.body.appendChild(navProgress);
     document.body.appendChild(bar);
     document.body.appendChild(expandBtn);
     document.body.appendChild(popover);
@@ -396,6 +402,7 @@
     document.body.appendChild(subtleToast);
     document.body.classList.add("has-lex-bar");
     applyRailCollapsed();
+    requestAnimationFrame(() => document.body.classList.add("lex-rail-ready"));
 
     const header = document.getElementById("topbar");
     if (header) {
@@ -435,15 +442,43 @@
       }
     };
 
-    // Hide popovers / context menu when clicking outside
+    // Hide popovers / context menu when clicking outside.
+    // Use composedPath() so innerHTML re-renders inside the popover never detach e.target
+    // and mistakenly trigger an outside-click close.
     document.addEventListener("click", (e) => {
-      if (!popover.hidden && !popover.contains(e.target) && !bar.contains(e.target)) {
+      const path = typeof e.composedPath === "function" ? e.composedPath() : [];
+      const inPopover = path.includes(popover) || popover.contains(e.target);
+      const inBar = path.includes(bar) || bar.contains(e.target);
+      if (!popover.hidden && !inPopover && !inBar) {
         closePopover();
       }
-      if (!ctxMenu.hidden && !ctxMenu.contains(e.target)) {
+      const inCtx = path.includes(ctxMenu) || ctxMenu.contains(e.target);
+      if (!ctxMenu.hidden && !inCtx) {
         hideCtxMenu();
       }
     });
+
+    // Soft-navigate normal left-clicks on internal links to avoid full-page flashes.
+    document.addEventListener("click", (e) => {
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      const a = e.target.closest("a[href]");
+      if (!a) return;
+      if (a.target && a.target !== "_self") return;
+      if (a.hasAttribute("download") || a.dataset.noSpa !== undefined) return;
+      if (a.hasAttribute("data-bm-go")) return;
+      const rawHref = a.getAttribute("href") || "";
+      if (!rawHref || rawHref.startsWith("#")) return;
+      if (!isInternalLinkHref(rawHref)) return;
+      let abs;
+      try { abs = new URL(rawHref, window.location.origin); } catch { return; }
+      const sameDoc = abs.pathname === window.location.pathname && abs.search === window.location.search;
+      if (sameDoc && abs.hash) return; // let browser handle in-page hash jumps
+      e.preventDefault();
+      if (!popover.hidden) closePopover();
+      const relUrl = safeRelUrl(abs.pathname + abs.search + abs.hash);
+      navigateInPlace(relUrl, { push: true });
+    });
+
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
         hideCtxMenu();
@@ -587,11 +622,22 @@
   }
 
   /* ---------- Tabs rendering & hybrid SSR navigation ---------- */
+  let lastTabsSignature = "";
   function renderTabs() {
     const sc = document.getElementById("lex-tabs-scroll");
     const cnt = document.getElementById("lex-tabs-count");
     if (cnt) cnt.textContent = String(state.tabs.length);
     if (!sc) return;
+
+    const sig = state.tabs.map((t) => `${t.id}:${tabAbbrev(t)}:${t.title || t.url}`).join("|");
+    if (sig === lastTabsSignature && sc.children.length === state.tabs.length) {
+      sc.querySelectorAll(".lex-tab-chip").forEach((el) => {
+        el.classList.toggle("active", el.dataset.tabId === state.activeTabId);
+      });
+      if (state.openPopover === "tabs") renderTabsPopover();
+      return;
+    }
+    lastTabsSignature = sig;
 
     sc.innerHTML = state.tabs.map((t) => {
       const active = t.id === state.activeTabId;
@@ -658,28 +704,148 @@
     saveLocalTabs();
   }
 
+  const navCache = new Map(); // cacheKey -> { html, ts }
+  const NAV_CACHE_MAX = 24;
+  const NAV_CACHE_TTL_MS = 90 * 1000;
+  let navAbort = null;
+  let navProgressTimer = null;
+
+  function startNavProgress() {
+    clearTimeout(navProgressTimer);
+    navProgressTimer = setTimeout(() => {
+      navProgress.classList.remove("done");
+      navProgress.classList.add("loading");
+    }, 120);
+  }
+
+  function finishNavProgress() {
+    clearTimeout(navProgressTimer);
+    if (navProgress.classList.contains("loading")) {
+      navProgress.classList.remove("loading");
+      navProgress.classList.add("done");
+      setTimeout(() => navProgress.classList.remove("done"), 220);
+    }
+  }
+
+  function getCachedHtml(key) {
+    const hit = navCache.get(key);
+    if (!hit) return null;
+    if (Date.now() - hit.ts > NAV_CACHE_TTL_MS) {
+      navCache.delete(key);
+      return null;
+    }
+    navCache.delete(key);
+    navCache.set(key, hit); // refresh LRU order
+    return hit.html;
+  }
+
+  function setCachedHtml(key, html) {
+    navCache.delete(key);
+    navCache.set(key, { html, ts: Date.now() });
+    if (navCache.size > NAV_CACHE_MAX) {
+      const oldest = navCache.keys().next().value;
+      navCache.delete(oldest);
+    }
+  }
+
+  function lawBoeFromPath(pathname) {
+    const m = String(pathname || "").match(/^\/l\/(BOE-[A-Z]-\d{4}-\d+)/i);
+    return m ? m[1].toUpperCase() : "";
+  }
+
+  function syncTopbarFromDoc(doc, cleanUrl) {
+    const nextSearch = doc.getElementById("global-search");
+    const curSearch = document.getElementById("global-search");
+    if (nextSearch && curSearch && document.activeElement !== curSearch) {
+      curSearch.value = nextSearch.value || "";
+    }
+    const nextDate = doc.getElementById("case-date-input");
+    const curDate = document.getElementById("case-date-input");
+    if (nextDate && curDate) {
+      curDate.value = nextDate.value || "";
+      const btnClear = document.getElementById("btn-clear-date");
+      if (btnClear) btnClear.hidden = !curDate.value;
+    }
+    const nextAmb = doc.getElementById("ambito-select");
+    const curAmb = document.getElementById("ambito-select");
+    if (nextAmb && curAmb) {
+      curAmb.value = nextAmb.value || "all";
+      const ccaaWrap = document.getElementById("ccaa-wrap");
+      if (ccaaWrap) ccaaWrap.hidden = curAmb.value !== "autonomico";
+    }
+    const nextCcaa = doc.getElementById("ccaa-select");
+    const curCcaa = document.getElementById("ccaa-select");
+    if (nextCcaa && curCcaa) curCcaa.value = nextCcaa.value || "";
+
+    const path = cleanUrl.split("?")[0].split("#")[0];
+    document.querySelectorAll("#topbar a.nav-pill").forEach((a) => {
+      const href = (a.getAttribute("href") || "").split("?")[0].split("#")[0];
+      a.classList.toggle("active", href !== "" && href === path);
+    });
+  }
+
+  function syncSidebarActiveLinks(cleanUrl) {
+    const path = cleanUrl.split("?")[0].split("#")[0];
+    document.querySelectorAll("#sidebar a.toc-link").forEach((a) => {
+      const href = (a.getAttribute("href") || "").split("?")[0].split("#")[0];
+      a.classList.toggle("active", href === path);
+    });
+  }
+
+  function triggerReaderEnterAnimation(el) {
+    if (!el) return;
+    el.classList.remove("lex-reader-enter");
+    void el.offsetWidth; // restart animation cleanly
+    el.classList.add("lex-reader-enter");
+  }
+
   async function navigateInPlace(url, opts = {}) {
     const cleanUrl = safeRelUrl(url);
+    const cacheKey = cleanUrl.split("#")[0];
+    const prevBoe = lawBoeFromPath(window.location.pathname);
+
+    if (navAbort) navAbort.abort();
+    const ctrl = new AbortController();
+    navAbort = ctrl;
+
+    let html = opts.noCache ? null : getCachedHtml(cacheKey);
     try {
-      const resp = await fetch(cleanUrl, { credentials: "same-origin" });
-      if (!resp.ok) {
-        window.location.href = cleanUrl;
-        return;
+      if (!html) {
+        startNavProgress();
+        const resp = await fetch(cleanUrl, { credentials: "same-origin", signal: ctrl.signal });
+        if (!resp.ok) {
+          finishNavProgress();
+          window.location.href = cleanUrl;
+          return;
+        }
+        html = await resp.text();
+        setCachedHtml(cacheKey, html);
       }
-      const html = await resp.text();
+      if (ctrl.signal.aborted) return;
+
       const doc = new DOMParser().parseFromString(html, "text/html");
       const newReader = doc.getElementById("reader");
       const newSidebar = doc.getElementById("sidebar");
       const curReader = document.getElementById("reader");
       const curSidebar = document.getElementById("sidebar");
       if (!newReader || !curReader) {
+        finishNavProgress();
         window.location.href = cleanUrl;
         return;
       }
 
       document.title = doc.title || document.title;
       curReader.innerHTML = newReader.innerHTML;
-      if (newSidebar && curSidebar) curSidebar.innerHTML = newSidebar.innerHTML;
+
+      const nextPath = cleanUrl.split("?")[0].split("#")[0];
+      const nextBoe = lawBoeFromPath(nextPath);
+      const sameLawSidebar = prevBoe && nextBoe && prevBoe === nextBoe && curSidebar && curSidebar.children.length > 0;
+      if (sameLawSidebar) {
+        syncSidebarActiveLinks(cleanUrl);
+      } else if (newSidebar && curSidebar) {
+        curSidebar.innerHTML = newSidebar.innerHTML;
+        curSidebar.scrollTop = 0;
+      }
 
       const curBanner = document.getElementById("time-machine-banner");
       const newBanner = doc.getElementById("time-machine-banner");
@@ -691,9 +857,18 @@
         curBanner.innerHTML = newBanner.innerHTML;
       }
 
+      // Close transient panels on navigation
+      const drawer = document.getElementById("drawer");
+      if (drawer && !drawer.hidden) drawer.hidden = true;
+      const dd = document.getElementById("global-search-dropdown");
+      if (dd && !dd.hidden) dd.hidden = true;
+      if (window.innerWidth <= 768 && curSidebar) curSidebar.classList.add("collapsed");
+
       if (opts.push !== false) {
         window.history.pushState({ lexTab: true }, "", cleanUrl);
       }
+      syncTopbarFromDoc(doc, cleanUrl);
+
       const meta = currentPageMeta();
       const tab = opts.targetTab || state.tabs.find((t) => t.id === state.activeTabId);
       if (tab) {
@@ -702,8 +877,15 @@
       renderTabs();
       saveLocalTabs();
 
+      // Scroll immediately before reinit/focus so there is no frame painted at y=0
+      if (typeof opts.restoreScroll === "number") {
+        window.scrollTo({ top: opts.restoreScroll, left: 0, behavior: "instant" });
+      } else if (!cleanUrl.includes("#")) {
+        window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+      }
+
       if (typeof window.LEX_APP_REINIT === "function") {
-        try { window.LEX_APP_REINIT(); } catch {}
+        try { window.LEX_APP_REINIT({ softNav: true }); } catch {}
       }
       if (window.LEX_AI && typeof window.LEX_AI.onNavigate === "function") {
         try { window.LEX_AI.onNavigate(); } catch {}
@@ -711,16 +893,22 @@
       if (window.LEX_STUDY && typeof window.LEX_STUDY.reinit === "function") {
         try { window.LEX_STUDY.reinit(); } catch {}
       }
+      if (window.LEX_PWA && typeof window.LEX_PWA.reinit === "function") {
+        try { window.LEX_PWA.reinit(); } catch {}
+      }
+      if (window.LEX_PERSONALIZER && typeof window.LEX_PERSONALIZER.reinit === "function") {
+        try { window.LEX_PERSONALIZER.reinit(); } catch {}
+      }
       bindPrivacyDeleteBox();
       syncFollowButtonUI();
-
-      if (typeof opts.restoreScroll === "number") {
-        requestAnimationFrame(() => window.scrollTo(0, opts.restoreScroll));
-      } else {
-        window.scrollTo(0, 0);
-      }
-    } catch {
+      triggerReaderEnterAnimation(curReader);
+      finishNavProgress();
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+      finishNavProgress();
       window.location.href = cleanUrl;
+    } finally {
+      if (navAbort === ctrl) navAbort = null;
     }
   }
 
@@ -788,96 +976,41 @@
   }
 
   let activeBmFolder = "__ALL__";
+  let movingBmId = "";
+
   function renderBookmarksPopover() {
     const meta = currentPageMeta();
-    const folders = [...new Set(state.bookmarks.map((b) => String(b.folder || "").trim()).filter(Boolean))].sort();
-    const hasUnfoldered = state.bookmarks.some((b) => !String(b.folder || "").trim());
-    if (activeBmFolder !== "__ALL__" && activeBmFolder !== "__NONE__" && !folders.includes(activeBmFolder)) {
-      activeBmFolder = "__ALL__";
-    }
-    const filtered = state.bookmarks.filter((b) => {
-      const f = String(b.folder || "").trim();
-      if (activeBmFolder === "__ALL__") return true;
-      if (activeBmFolder === "__NONE__") return f === "";
-      return f === activeBmFolder;
-    });
-    const pillsHtml = (folders.length || hasUnfoldered) && state.bookmarks.length
-      ? `<div class="lex-bm-folders">
-          <button type="button" class="lex-folder-pill ${activeBmFolder === "__ALL__" ? "active" : ""}" data-bm-filter="__ALL__">Todas (${state.bookmarks.length})</button>
-          ${hasUnfoldered ? `<button type="button" class="lex-folder-pill ${activeBmFolder === "__NONE__" ? "active" : ""}" data-bm-filter="__NONE__">Sin carpeta</button>` : ""}
-          ${folders.map((f) => `<button type="button" class="lex-folder-pill ${activeBmFolder === f ? "active" : ""}" data-bm-filter="${esc(f)}">📁 ${esc(f)}</button>`).join("")}
-        </div>`
-      : "";
-    const datalistOpts = folders.map((f) => `<option value="${esc(f)}"></option>`).join("");
-
-    const listHtml = filtered.length
-      ? filtered.map((b) => `
-        <div class="lex-bm-item">
-          <a href="${esc(safeRelUrl(b.url))}" class="lex-bm-title" data-bm-go="${esc(safeRelUrl(b.url))}">${esc(b.title || b.idBoe || b.url)}</a>
-          ${b.note ? `<div style="font-size:0.74rem;color:var(--text-muted);">${esc(b.note)}</div>` : ""}
-          <div class="lex-bm-meta">
-            <span>${b.folder ? `📁 ${esc(b.folder)} · ` : ""}${esc(b.idBoe || "Página")}${b.fecha ? " · " + esc(b.fecha) : ""}</span>
-            <span class="lex-bm-actions">
-              <button type="button" class="art-btn" data-bm-move="${esc(b.id)}" title="Mover a otra carpeta">📁</button>
-              <button type="button" class="art-btn" data-bm-newtab="${esc(safeRelUrl(b.url))}" data-bm-title="${esc(b.title)}">↗</button>
-              <button type="button" class="art-btn" data-bm-del="${esc(b.id)}">🗑</button>
-            </span>
-          </div>
-        </div>`).join("")
-      : `<div style="font-size:0.8rem;color:var(--text-muted);text-align:center;padding:12px;">No hay marcadores en esta vista.</div>`;
-
-    popover.innerHTML = `
-      <div class="lex-popover-head">
-        <span>★ Marcadores internos</span>
-        <button type="button" class="icon-btn" id="lex-pop-close" aria-label="Cerrar">✕</button>
-      </div>
-      <div class="lex-popover-body">
-        <form class="lex-bm-form" id="lex-bm-add-form">
-          <div style="font-size:0.74rem;color:var(--text-muted);">Guardar vista actual: <strong>${esc(meta.title)}</strong></div>
-          <input type="text" id="lex-bm-folder" list="lex-bm-folder-list" placeholder="Carpeta opcional (ej. Civil, Oposición)" maxlength="60" value="${activeBmFolder !== "__ALL__" && activeBmFolder !== "__NONE__" ? esc(activeBmFolder) : ""}">
-          <datalist id="lex-bm-folder-list">${datalistOpts}</datalist>
-          <input type="text" id="lex-bm-note" placeholder="Nota o etiqueta opcional (ej. plazo recurso)" maxlength="200">
-          <button type="submit" class="nav-pill active" style="width:100%;justify-content:center;">+ Añadir marcador</button>
-        </form>
-        ${pillsHtml}
-        <div style="font-size:0.7rem;color:var(--text-muted);">
-          ${isLoggedIn() ? "☁️ Sincronizado con tu cuenta Telegram" : "💾 Guardado local (inicia sesión en Cuenta para sincronizar)"}
+    const existingShell = popover.querySelector("#lex-bm-add-form");
+    if (!existingShell) {
+      popover.innerHTML = `
+        <div class="lex-popover-head">
+          <span>★ Marcadores internos</span>
+          <button type="button" class="icon-btn" id="lex-pop-close" aria-label="Cerrar">✕</button>
         </div>
-        ${listHtml}
-      </div>`;
+        <div class="lex-popover-body" id="lex-bm-body">
+          <form class="lex-bm-form" id="lex-bm-add-form">
+            <div style="font-size:0.74rem;color:var(--text-muted);" id="lex-bm-current-meta"></div>
+            <input type="text" id="lex-bm-folder" list="lex-bm-folder-list" placeholder="Carpeta opcional (ej. Civil, Oposición)" maxlength="60">
+            <datalist id="lex-bm-folder-list"></datalist>
+            <input type="text" id="lex-bm-note" placeholder="Nota o etiqueta opcional (ej. plazo recurso)" maxlength="200">
+            <button type="submit" class="nav-pill active" style="width:100%;justify-content:center;">+ Añadir marcador</button>
+          </form>
+          <div id="lex-bm-folders-slot"></div>
+          <div style="font-size:0.7rem;color:var(--text-muted);" id="lex-bm-sync-hint"></div>
+          <div id="lex-bm-list-slot" class="lex-bm-list"></div>
+        </div>`;
 
-    popover.querySelector("#lex-pop-close").onclick = closePopover;
-    popover.querySelectorAll("[data-bm-filter]").forEach((p) => {
-      p.onclick = () => {
-        activeBmFolder = p.dataset.bmFilter;
-        renderBookmarksPopover();
-      };
-    });
-    popover.querySelector("#lex-bm-add-form").onsubmit = async (e) => {
-      e.preventDefault();
-      const note = (popover.querySelector("#lex-bm-note").value || "").trim();
-      const folder = (popover.querySelector("#lex-bm-folder").value || "").trim().slice(0, 60);
-      const bm = { id: genId(), ...meta, note, folder, createdAt: new Date().toISOString() };
-      state.bookmarks.unshift(bm);
-      state.bookmarks = state.bookmarks.slice(0, MAX_BMS);
-      saveLocalBookmarks();
-      if (isLoggedIn()) {
-        fetch("/api/v1/user/bookmarks", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          credentials: "same-origin",
-          body: JSON.stringify(bm),
-        }).catch(() => {});
-      }
-      renderBookmarksPopover();
-    };
-    popover.querySelectorAll("[data-bm-move]").forEach((btn) => {
-      btn.onclick = () => {
-        const bm = state.bookmarks.find((x) => x.id === btn.dataset.bmMove);
-        if (!bm) return;
-        const nextFolder = prompt("Mover marcador a carpeta (vacío = Sin carpeta):", bm.folder || "");
-        if (nextFolder === null) return;
-        bm.folder = nextFolder.trim().slice(0, 60);
+      popover.querySelector("#lex-pop-close").onclick = closePopover;
+      popover.querySelector("#lex-bm-add-form").onsubmit = async (e) => {
+        e.preventDefault();
+        const curMeta = currentPageMeta();
+        const noteInput = popover.querySelector("#lex-bm-note");
+        const folderInput = popover.querySelector("#lex-bm-folder");
+        const note = (noteInput?.value || "").trim();
+        const folder = (folderInput?.value || "").trim().slice(0, 60);
+        const bm = { id: genId(), ...curMeta, note, folder, createdAt: new Date().toISOString() };
+        state.bookmarks.unshift(bm);
+        state.bookmarks = state.bookmarks.slice(0, MAX_BMS);
         saveLocalBookmarks();
         if (isLoggedIn()) {
           fetch("/api/v1/user/bookmarks", {
@@ -887,26 +1020,159 @@
             body: JSON.stringify(bm),
           }).catch(() => {});
         }
-        renderBookmarksPopover();
+        if (noteInput) noteInput.value = "";
+        updateBookmarksContent(true);
+      };
+    }
+
+    const curMetaEl = popover.querySelector("#lex-bm-current-meta");
+    if (curMetaEl) curMetaEl.innerHTML = `Guardar vista actual: <strong>${esc(meta.title)}</strong>`;
+    const folderInput = popover.querySelector("#lex-bm-folder");
+    if (folderInput && document.activeElement !== folderInput && !folderInput.value) {
+      folderInput.value = activeBmFolder !== "__ALL__" && activeBmFolder !== "__NONE__" ? activeBmFolder : "";
+    }
+    const syncHint = popover.querySelector("#lex-bm-sync-hint");
+    if (syncHint) {
+      syncHint.textContent = isLoggedIn()
+        ? "☁️ Sincronizado con tu cuenta Telegram"
+        : "💾 Guardado local (inicia sesión en Cuenta para sincronizar)";
+    }
+    updateBookmarksContent(false);
+  }
+
+  function updateBookmarksContent(syncFolderInput) {
+    const folders = [...new Set(state.bookmarks.map((b) => String(b.folder || "").trim()).filter(Boolean))].sort();
+    const hasUnfoldered = state.bookmarks.some((b) => !String(b.folder || "").trim());
+    if (activeBmFolder !== "__ALL__" && activeBmFolder !== "__NONE__" && !folders.includes(activeBmFolder)) {
+      activeBmFolder = "__ALL__";
+    }
+    if (syncFolderInput) {
+      const folderInput = popover.querySelector("#lex-bm-folder");
+      if (folderInput && document.activeElement !== folderInput) {
+        folderInput.value = activeBmFolder !== "__ALL__" && activeBmFolder !== "__NONE__" ? activeBmFolder : "";
+      }
+    }
+
+    const datalist = popover.querySelector("#lex-bm-folder-list");
+    if (datalist) {
+      datalist.innerHTML = folders.map((f) => `<option value="${esc(f)}"></option>`).join("");
+    }
+
+    const filtered = state.bookmarks.filter((b) => {
+      const f = String(b.folder || "").trim();
+      if (activeBmFolder === "__ALL__") return true;
+      if (activeBmFolder === "__NONE__") return f === "";
+      return f === activeBmFolder;
+    });
+
+    const foldersSlot = popover.querySelector("#lex-bm-folders-slot");
+    if (foldersSlot) {
+      foldersSlot.innerHTML = (folders.length || hasUnfoldered) && state.bookmarks.length
+        ? `<div class="lex-bm-folders">
+            <button type="button" class="lex-folder-pill ${activeBmFolder === "__ALL__" ? "active" : ""}" data-bm-filter="__ALL__">Todas (${state.bookmarks.length})</button>
+            ${hasUnfoldered ? `<button type="button" class="lex-folder-pill ${activeBmFolder === "__NONE__" ? "active" : ""}" data-bm-filter="__NONE__">Sin carpeta</button>` : ""}
+            ${folders.map((f) => {
+              const count = state.bookmarks.filter((b) => String(b.folder || "").trim() === f).length;
+              return `<button type="button" class="lex-folder-pill ${activeBmFolder === f ? "active" : ""}" data-bm-filter="${esc(f)}">📁 ${esc(f)} (${count})</button>`;
+            }).join("")}
+          </div>`
+        : "";
+      foldersSlot.querySelectorAll("[data-bm-filter]").forEach((p) => {
+        p.onclick = (e) => {
+          e.stopPropagation();
+          activeBmFolder = p.dataset.bmFilter;
+          movingBmId = "";
+          updateBookmarksContent(true);
+        };
+      });
+    }
+
+    const listSlot = popover.querySelector("#lex-bm-list-slot");
+    if (!listSlot) return;
+    listSlot.innerHTML = filtered.length
+      ? filtered.map((b) => {
+        const isMoving = movingBmId === b.id;
+        return `
+          <div class="lex-bm-item">
+            <a href="${esc(safeRelUrl(b.url))}" class="lex-bm-title" data-bm-go="${esc(safeRelUrl(b.url))}">${esc(b.title || b.idBoe || b.url)}</a>
+            ${b.note ? `<div style="font-size:0.74rem;color:var(--text-muted);">${esc(b.note)}</div>` : ""}
+            ${isMoving ? `
+              <form class="lex-bm-move-form" data-bm-move-form="${esc(b.id)}">
+                <input type="text" list="lex-bm-folder-list" class="lex-bm-move-input" placeholder="Carpeta (vacío = Sin carpeta)" maxlength="60" value="${esc(b.folder || "")}">
+                <div class="lex-bm-actions">
+                  <button type="submit" class="art-btn has-data">Guardar</button>
+                  <button type="button" class="art-btn" data-bm-move-cancel="1">Cancelar</button>
+                </div>
+              </form>` : `
+              <div class="lex-bm-meta">
+                <span>${b.folder ? `📁 ${esc(b.folder)} · ` : ""}${esc(b.idBoe || "Página")}${b.fecha ? " · " + esc(b.fecha) : ""}</span>
+                <span class="lex-bm-actions">
+                  <button type="button" class="art-btn" data-bm-move="${esc(b.id)}" title="Mover a otra carpeta">📁</button>
+                  <button type="button" class="art-btn" data-bm-newtab="${esc(safeRelUrl(b.url))}" data-bm-title="${esc(b.title)}" title="Abrir en nueva pestaña">↗</button>
+                  <button type="button" class="art-btn" data-bm-del="${esc(b.id)}" title="Eliminar marcador">🗑</button>
+                </span>
+              </div>`}
+          </div>`;
+      }).join("")
+      : `<div style="font-size:0.8rem;color:var(--text-muted);text-align:center;padding:12px;">No hay marcadores en esta vista.</div>`;
+
+    listSlot.querySelectorAll("[data-bm-move]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        movingBmId = btn.dataset.bmMove;
+        updateBookmarksContent(false);
+        const inp = listSlot.querySelector(".lex-bm-move-input");
+        if (inp) { inp.focus(); inp.select(); }
       };
     });
-    popover.querySelectorAll("[data-bm-go]").forEach((a) => {
+    listSlot.querySelectorAll("[data-bm-move-cancel]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        movingBmId = "";
+        updateBookmarksContent(false);
+      };
+    });
+    listSlot.querySelectorAll("[data-bm-move-form]").forEach((form) => {
+      form.onsubmit = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const bm = state.bookmarks.find((x) => x.id === form.dataset.bmMoveForm);
+        if (!bm) return;
+        const inp = form.querySelector(".lex-bm-move-input");
+        bm.folder = (inp?.value || "").trim().slice(0, 60);
+        movingBmId = "";
+        saveLocalBookmarks();
+        if (isLoggedIn()) {
+          fetch("/api/v1/user/bookmarks", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "same-origin",
+            body: JSON.stringify(bm),
+          }).catch(() => {});
+        }
+        updateBookmarksContent(false);
+      };
+    });
+    listSlot.querySelectorAll("[data-bm-go]").forEach((a) => {
       a.onclick = (e) => {
         e.preventDefault();
         closePopover();
         navigateInPlace(a.dataset.bmGo, { push: true });
       };
     });
-    popover.querySelectorAll("[data-bm-newtab]").forEach((btn) => {
-      btn.onclick = () => {
+    listSlot.querySelectorAll("[data-bm-newtab]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
         closePopover();
         openInNewTab(btn.dataset.bmNewtab, btn.dataset.bmTitle || "Ley");
       };
     });
-    popover.querySelectorAll("[data-bm-del]").forEach((btn) => {
-      btn.onclick = () => {
+    listSlot.querySelectorAll("[data-bm-del]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
         const id = btn.dataset.bmDel;
         state.bookmarks = state.bookmarks.filter((x) => x.id !== id);
+        if (movingBmId === id) movingBmId = "";
         saveLocalBookmarks();
         if (isLoggedIn()) {
           fetch(`/api/v1/user/bookmarks/${encodeURIComponent(id)}`, {
@@ -914,7 +1180,7 @@
             credentials: "same-origin",
           }).catch(() => {});
         }
-        renderBookmarksPopover();
+        updateBookmarksContent(false);
       };
     });
   }
@@ -1392,6 +1658,7 @@
 
   window.LEX_WORKSPACE = {
     openTab: openInNewTab,
+    navigate: navigateInPlace,
     openAccount: () => togglePopover("account"),
     openBookmarks: () => togglePopover("bookmarks"),
     startPDF: startPDFJob,

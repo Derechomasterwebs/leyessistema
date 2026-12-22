@@ -262,7 +262,12 @@
     };
   }
 
-  window.LEX_PWA = { isStandalone, isFavorite, getFavorites, toggleFavorite, syncNow };
+  function reinitPWA() {
+    hydrateFavoritesHome();
+    initPushLawButton();
+  }
+
+  window.LEX_PWA = { isStandalone, isFavorite, getFavorites, toggleFavorite, syncNow, reinit: reinitPWA };
 
   document.addEventListener("DOMContentLoaded", () => {
     registerSW();
