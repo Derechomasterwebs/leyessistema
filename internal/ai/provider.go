@@ -145,10 +145,14 @@ func (p *Pool) Providers(mode string, hasImages bool) []Provider {
 }
 
 func buildPayload(prov Provider, safeMsgs []Message, tools []ToolDef, mode string, stream bool, includeReasoning bool) map[string]any {
+	temp := 0.0
+	if mode == "redactor" {
+		temp = 0.15
+	}
 	payload := map[string]any{
 		"model":       prov.Model,
 		"messages":    safeMsgs,
-		"temperature": 0.1,
+		"temperature": temp,
 	}
 	if stream {
 		payload["stream"] = true

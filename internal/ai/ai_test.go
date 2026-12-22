@@ -165,6 +165,12 @@ func TestDetectIntent(t *testing.T) {
 	if got := detectIntent("Redacta una demanda", 0, false, "redactor"); got != "redactor" {
 		t.Errorf("expected redactor intent, got %q", got)
 	}
+	if got := detectIntent("¿Qué dice el art. 138 CP en relación con el art. 1902 CC?", 2, false, "fast"); got != "general" {
+		t.Errorf("expected general intent (tools enabled) for multi-law query, got %q", got)
+	}
+	if got := detectIntent("¿Qué dice el art. 138 CP y la LECrim?", 1, false, "fast"); got != "general" {
+		t.Errorf("expected general intent (tools enabled) when referencing another law, got %q", got)
+	}
 }
 
 func TestVerifyCitations(t *testing.T) {
