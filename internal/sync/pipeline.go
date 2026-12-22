@@ -803,6 +803,55 @@ func (e *Engine) RunGC(ctx context.Context) (int, error) {
 	return len(toPurge), nil
 }
 
+// RecalcBlacklist re-evaluates normas_descartadas against the current RetentionYears.
+// Entries whose motivo is a valid repeal/annulment date now within RetentionYears are
+// removed from the blacklist so the next sync can import them. Entries without a date
+// or still older than RetentionYears remain untouched.
+func (e *Engine) RecalcBlacklist(ctx context.Context) (removed int, kept int, err error) {
+	runID, _ := e.db.StartSyncRun(ctx, "recalc-blacklist")
+	now := time.Now().UTC()
+
+	rows, err := e.db.SQL().QueryContext(ctx, `SELECT id_boe, motivo FROM normas_descartadas`)
+	if err != nil {
+		_ = e.db.FinishSyncRun(ctx, runID, "error", "", err.Error())
+		return 0, 0, err
+	}
+	var toRemove []string
+	for rows.Next() {
+		var id, motivo string
+		if rows.Scan(&id, &motivo) != nil {
+			continue
+		}
+		m := strings.TrimSpace(motivo)
+		iso := boe.FormatDateISO(m)
+		if iso != "" && !boe.OlderThanYears(iso, now, e.cfg.RetentionYears) {
+			toRemove = append(toRemove, id)
+		} else {
+			kept++
+		}
+	}
+	_ = rows.Close()
+
+	if len(toRemove) > 0 {
+		err = e.db.WithWriteTx(ctx, func(tx *sql.Tx) error {
+			for _, id := range toRemove {
+				if _, e := tx.ExecContext(ctx, `DELETE FROM normas_descartadas WHERE id_boe=?`, id); e != nil {
+					return e
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			_ = e.db.FinishSyncRun(ctx, runID, "error", "", err.Error())
+			return 0, kept, err
+		}
+	}
+	removed = len(toRemove)
+	summary := fmt.Sprintf("retencion=%da, liberadas=%d, mantenidas=%d", e.cfg.RetentionYears, removed, kept)
+	_ = e.db.FinishSyncRun(ctx, runID, "ok", summary, "")
+	return removed, kept, nil
+}
+
 // RebuildNovedades regenerates novedades_eventos (last 30 days + next 30d vacatio legis).
 func (e *Engine) RebuildNovedades(ctx context.Context) error {
 	now := time.Now().UTC()

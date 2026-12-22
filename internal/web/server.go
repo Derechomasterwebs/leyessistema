@@ -25,6 +25,7 @@ import (
 	"github.com/Derechomasterwebs/leyessistema/internal/config"
 	"github.com/Derechomasterwebs/leyessistema/internal/cronicas"
 	"github.com/Derechomasterwebs/leyessistema/internal/db"
+	"github.com/Derechomasterwebs/leyessistema/internal/guard"
 	"github.com/Derechomasterwebs/leyessistema/internal/pdf"
 	"github.com/Derechomasterwebs/leyessistema/internal/push"
 	"github.com/Derechomasterwebs/leyessistema/internal/remisiones"
@@ -52,9 +53,13 @@ type Server struct {
 	aliasIA    *aliasia.Service
 	cronicas   *cronicas.Service
 	pdf        *pdf.Service
+	pdfQueue   *pdf.Queue
 	push       *push.Service
 	ai         *ai.Service
 	tg         *telegram.Service
+	guard      *guard.Guard
+	stopGuard  chan struct{}
+	closeOnce  sync.Once
 
 	templates map[string]*template.Template
 	staticFS  http.Handler
@@ -97,6 +102,29 @@ func NewServer(
 		tmpls[p] = t
 	}
 
+	var q *pdf.Queue
+	if pdfSvc != nil {
+		q = pdf.NewQueue(pdfSvc, 2)
+		if tgSvc != nil {
+			q.SetTelegramSender(tgSvc.SendDocument)
+		}
+	}
+
+	g := guard.New(cfg.PDFCacheDir)
+	if pdfSvc != nil {
+		g.SetOnLevelChange(func(level string, snap guard.Snapshot) {
+			if level == guard.LevelPressure {
+				removed, freed := pdfSvc.PruneCache(pdf.DefaultCacheMaxBytes/2, 7*24*time.Hour)
+				log.Printf("[guard] PRESIÓN (%s) — caché PDF podada: %d archivos (%.1f MB)", snap.Reason, removed, float64(freed)/(1<<20))
+			} else if level == guard.LevelCritical {
+				removed, freed := pdfSvc.PruneCache(50<<20, 24*time.Hour)
+				log.Printf("[guard] CRÍTICO (%s) — poda agresiva caché PDF: %d archivos (%.1f MB)", snap.Reason, removed, float64(freed)/(1<<20))
+			}
+		})
+	}
+	stopGuard := make(chan struct{})
+	g.Start(stopGuard, 5*time.Second)
+
 	return &Server{
 		cfg:           cfg,
 		version:       version,
@@ -108,13 +136,33 @@ func NewServer(
 		aliasIA:       aliasSvc,
 		cronicas:      cronSvc,
 		pdf:           pdfSvc,
+		pdfQueue:      q,
 		push:          pushSvc,
 		ai:            aiSvc,
 		tg:            tgSvc,
+		guard:         g,
+		stopGuard:     stopGuard,
 		templates:     tmpls,
 		staticFS:      http.StripPrefix("/static/", http.FileServer(http.FS(subStatic))),
 		loginAttempts: map[string][]time.Time{},
 	}, nil
+}
+
+// Close stops background server monitors cleanly during shutdown.
+func (s *Server) Close() {
+	s.closeOnce.Do(func() {
+		if s.stopGuard != nil {
+			close(s.stopGuard)
+		}
+	})
+}
+
+// AllowBackgroundSync reports whether host resources allow periodic background sync work.
+func (s *Server) AllowBackgroundSync() bool {
+	if s.guard == nil {
+		return true
+	}
+	return s.guard.AllowBackgroundSync()
 }
 
 // Handler builds the root http.Handler with GZip compression and security headers.
@@ -150,6 +198,24 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/ai/auth/delete-me", s.handleAIDeleteMe)
 	mux.HandleFunc("POST /api/v1/ai/context", s.handleAIContext)
 	mux.HandleFunc("POST /api/v1/ai/chat", s.handleAIChat)
+	mux.HandleFunc("GET /api/v1/user/tabs", s.handleUserTabsGet)
+	mux.HandleFunc("PUT /api/v1/user/tabs", s.handleUserTabsPut)
+	mux.HandleFunc("GET /api/v1/user/bookmarks", s.handleUserBookmarksGet)
+	mux.HandleFunc("POST /api/v1/user/bookmarks", s.handleUserBookmarksPost)
+	mux.HandleFunc("DELETE /api/v1/user/bookmarks/{id}", s.handleUserBookmarksDelete)
+	mux.HandleFunc("GET /api/v1/user/follows", s.handleUserFollowsGet)
+	mux.HandleFunc("GET /api/v1/user/follows/status", s.handleUserFollowStatus)
+	mux.HandleFunc("POST /api/v1/user/follows", s.handleUserFollowsPost)
+	mux.HandleFunc("DELETE /api/v1/user/follows/{idBoe}", s.handleUserFollowsDelete)
+	mux.HandleFunc("GET /api/v1/user/sessions", s.handleUserSessionsGet)
+	mux.HandleFunc("POST /api/v1/user/sessions/revoke-others", s.handleUserSessionsRevokeOthers)
+	mux.HandleFunc("DELETE /api/v1/user/sessions/{id}", s.handleUserSessionRevokeOne)
+	mux.HandleFunc("POST /api/v1/user/delete-pin", s.handleUserDeletePIN)
+	mux.HandleFunc("POST /api/v1/user/delete-all", s.handleUserDeleteAll)
+	mux.HandleFunc("POST /api/v1/pdf/jobs", s.handlePDFJobCreate)
+	mux.HandleFunc("GET /api/v1/pdf/jobs/{id}", s.handlePDFJobStatus)
+	mux.HandleFunc("GET /api/v1/pdf/jobs/{id}/download", s.handlePDFJobDownload)
+	mux.HandleFunc("POST /api/v1/pdf/jobs/{id}/send-telegram", s.handlePDFJobSendTelegram)
 	mux.HandleFunc("GET /leyes/", s.handleLegacyMarkdown)
 
 	// Admin (ephemeral CLI token auth)
@@ -183,8 +249,9 @@ type baseView struct {
 	CaseDateHuman  string
 	AmbitoFilter   string
 	CCAAFilter     string
-	NovedadesCount int
-	Version        string
+	NovedadesCount  int
+	Version         string
+	TutorialEnabled bool
 }
 
 func (s *Server) newBaseView(r *http.Request, title, desc, canonPath string, noIndex bool) baseView {
@@ -203,17 +270,18 @@ func (s *Server) newBaseView(r *http.Request, title, desc, canonPath string, noI
 		canonPath = "/" + canonPath
 	}
 	return baseView{
-		Title:          title,
-		Description:    desc,
-		CanonicalURL:   s.cfg.SiteURL + canonPath,
-		NoIndex:        noIndex,
-		SearchQuery:    strings.TrimSpace(r.URL.Query().Get("q")),
-		CaseDate:       cd,
-		CaseDateHuman:  boe.FormatDateHuman(cd),
-		AmbitoFilter:   ambito,
-		CCAAFilter:     ccaa,
-		NovedadesCount: novCount,
-		Version:        s.version,
+		Title:           title,
+		Description:     desc,
+		CanonicalURL:    s.cfg.SiteURL + canonPath,
+		NoIndex:         noIndex,
+		SearchQuery:     strings.TrimSpace(r.URL.Query().Get("q")),
+		CaseDate:        cd,
+		CaseDateHuman:   boe.FormatDateHuman(cd),
+		AmbitoFilter:    ambito,
+		CCAAFilter:      ccaa,
+		NovedadesCount:  novCount,
+		Version:         s.version,
+		TutorialEnabled: s.cfg.TutorialEnabled,
 	}
 }
 
@@ -1421,7 +1489,7 @@ func withCacheHeaders(next http.Handler) http.Handler {
 
 		// Non-GET/HEAD requests are never cacheable.
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			setNoStore(w, strings.HasPrefix(p, "/admin") || strings.HasPrefix(p, "/api/v1/ai/"))
+			setNoStore(w, strings.HasPrefix(p, "/admin") || strings.HasPrefix(p, "/api/v1/ai/") || strings.HasPrefix(p, "/api/v1/user/") || strings.HasPrefix(p, "/api/v1/pdf/"))
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -1430,7 +1498,7 @@ func withCacheHeaders(next http.Handler) http.Handler {
 		switch {
 		case p == "/admin" || strings.HasPrefix(p, "/admin/"):
 			setNoStore(w, true)
-		case strings.HasPrefix(p, "/api/v1/ai/"):
+		case strings.HasPrefix(p, "/api/v1/ai/") || strings.HasPrefix(p, "/api/v1/user/") || strings.HasPrefix(p, "/api/v1/pdf/"):
 			setNoStore(w, true)
 		case p == "/health" || p == "/api/v1/push/status":
 			setNoStore(w, false)

@@ -182,9 +182,9 @@
     const isApp = Boolean(window.LEX_PWA && window.LEX_PWA.isStandalone);
     const steps = [
       { title: "Buscador FTS5 instantáneo", body: "Escribe siglas (cc, lpac, lgt), número/año (39/2015) o términos con o sin tildes. Pulsa '/' para enfocarlo." },
-      { title: "Máquina del Tiempo", body: "Elige una fecha del caso en la barra superior para consultar la redacción exacta vigente en aquel momento." },
-      { title: "Citas, Crónicas TS y Sentencias", body: "Copia citas forenses, abre concordancias bidireccionales, despliega Crónicas TS dentro del artículo y accede a sentencias completas." },
-      { title: isApp ? "Modo Offline" : "Privacidad local", body: isApp ? "Pulsa 'Guardar offline' en tus leyes favoritas para leerlas sin conexión." : "Tu perfil de estudio se guarda solo en tu navegador y puedes exportarlo/importarlo desde el pie de página." },
+      { title: "Pestañas, marcadores e IA a la derecha", body: "Trabaja con varias leyes a la vez desde la barra de pestañas, guarda marcadores internos (sin afectar tus favoritas offline) y abre el Asistente IA integrado en esa misma barra." },
+      { title: "PDF editorial en cola y Telegram", body: "Al descargar un PDF verás su progreso (%) en tiempo real. Con cuenta Telegram puedes cerrarla y recibir el PDF o avisos de reformas directamente en tu chat." },
+      { title: "Máquina del Tiempo y privacidad", body: "Elige una fecha del caso arriba para ver la redacción histórica vigente. " + (isApp ? "Puedes guardar leyes offline para leer sin conexión." : "Puedes sincronizar tus pestañas con Telegram o borrar todos tus datos con confirmación PIN desde Privacidad.") },
     ];
     let idx = 0;
 

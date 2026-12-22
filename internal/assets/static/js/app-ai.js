@@ -259,13 +259,34 @@
   }
 
   /* ---------- Page Context Detection ---------- */
+  function findVisibleArticle() {
+    const focused = document.querySelector(".articulo-card.focused");
+    if (focused && focused.id) return focused;
+    const cards = document.querySelectorAll(".articulo-card[id]");
+    if (!cards.length) return null;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 800;
+    const targetY = Math.min(200, vh * 0.25);
+    let best = null;
+    let bestDist = Infinity;
+    for (let i = 0; i < cards.length; i++) {
+      const r = cards[i].getBoundingClientRect();
+      if (r.bottom < 40 || r.top > vh) continue;
+      const dist = Math.abs(r.top - targetY);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = cards[i];
+      }
+    }
+    return best || cards[0] || null;
+  }
+
   function detectPageContext() {
     const path = window.location.pathname;
     const params = new URLSearchParams(window.location.search);
     const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
     const dateInput = document.getElementById("case-date-input");
     const ambitoSel = document.getElementById("ambito-select");
-    const selText = (window.getSelection && window.getSelection().toString() || "").trim().slice(0, 1800);
+    const selText = ((window.getSelection && window.getSelection().toString()) || "").trim().slice(0, 1800);
 
     const ctx = {
       pageType: "home",
@@ -276,12 +297,15 @@
       ambito: (ambitoSel && ambitoSel.value) || params.get("ambito") || "",
       query: params.get("q") || "",
       sentenciaId: "",
+      jurisId: "",
       selectedText: selText,
+      visibleText: "",
       url: path + window.location.search + window.location.hash,
     };
 
     const mLaw = path.match(/^\/l\/(BOE-[A-Z]-\d{4}-\d+)(?:\/([a-z0-9-]+))?/i);
     const mSent = path.match(/^\/sentencias\/([^/]+)/i);
+    const mJuris = path.match(/^\/jurisprudencia\/([^/]+)/i);
     if (mLaw) {
       ctx.pageType = "norma";
       ctx.idBoe = mLaw[1].toUpperCase();
@@ -289,14 +313,19 @@
       const hashArt = hashParams.get("art");
       if (hashArt) {
         ctx.artSlug = hashArt;
+        const el = document.getElementById(hashArt) || document.getElementById("art-" + hashArt);
+        if (el) ctx.visibleText = (el.innerText || el.textContent || "").trim().slice(0, 2200);
       } else {
-        const focused = document.querySelector(".articulo-card.focused");
-        if (focused && focused.id) {
-          ctx.artSlug = focused.id;
+        const vis = findVisibleArticle();
+        if (vis && vis.id) {
+          ctx.artSlug = vis.id;
+          ctx.visibleText = (vis.innerText || vis.textContent || "").trim().slice(0, 2200);
         }
       }
     } else if (path === "/buscar") {
       ctx.pageType = "search";
+      const reader = document.getElementById("reader");
+      if (reader) ctx.visibleText = (reader.innerText || "").trim().slice(0, 1600);
     } else if (path === "/novedades") {
       ctx.pageType = "novedades";
     } else if (path === "/tablon") {
@@ -304,6 +333,9 @@
     } else if (mSent) {
       ctx.pageType = "sentencia";
       ctx.sentenciaId = decodeURIComponent(mSent[1]);
+    } else if (mJuris) {
+      ctx.pageType = "jurisprudencia";
+      ctx.jurisId = decodeURIComponent(mJuris[1]);
     }
     return ctx;
   }
@@ -321,6 +353,7 @@
     if (ctx.pageType === "novedades") return "Novedades BOE";
     if (ctx.pageType === "tablon") return "Tablón de cambios";
     if (ctx.pageType === "sentencia") return `Sentencia ${ctx.sentenciaId}`;
+    if (ctx.pageType === "jurisprudencia") return `Jurisprudencia TS`;
     return "";
   }
 
@@ -595,19 +628,8 @@
   }
 
   async function deleteTelegramData() {
-    if (!confirm("¿Eliminar permanentemente tu registro de Telegram, sesiones y contador de uso en este servidor?")) return;
-    try {
-      const resp = await fetch("/api/v1/ai/auth/delete-me", { method: "POST", credentials: "same-origin" });
-      if (!resp.ok) {
-        const data = await resp.json().catch(() => ({}));
-        throw new Error(data.error || "No se pudieron borrar los datos.");
-      }
-      await fetchMe();
-      return true;
-    } catch (err) {
-      alert("Error: " + err.message);
-      return false;
-    }
+    window.location.href = "/privacidad#derechos";
+    return false;
   }
 
   function renderMessages() {
@@ -1086,6 +1108,10 @@
 
     state.abortCtrl = new AbortController();
     setGenerating(true);
+    if (state.contextEnabled) {
+      state.pageContext = detectPageContext();
+      renderContextChip();
+    }
     const ctxObj = state.contextEnabled ? state.pageContext : null;
 
     try {
@@ -1225,6 +1251,46 @@
     state.attachments = [];
     renderAttBar();
     sendMessage(txt || "Analiza los archivos adjuntos.", atts);
+  };
+
+  function togglePanel() {
+    if (state.open) {
+      state.open = false;
+      panel.classList.remove("open");
+    } else {
+      openPanel();
+    }
+  }
+
+  function refreshContext() {
+    state.contextEnabled = true;
+    state.pageContext = detectPageContext();
+    renderContextChip();
+  }
+
+  let scrollCtxTimer = null;
+  window.addEventListener("scroll", () => {
+    if (!state.open || !state.contextEnabled) return;
+    clearTimeout(scrollCtxTimer);
+    scrollCtxTimer = setTimeout(() => {
+      const next = detectPageContext();
+      if (next.artSlug !== (state.pageContext && state.pageContext.artSlug)) {
+        state.pageContext = next;
+        renderContextChip();
+      }
+    }, 220);
+  }, { passive: true });
+  window.addEventListener("hashchange", () => {
+    if (state.open && state.contextEnabled) refreshContext();
+  });
+
+  window.LEX_AI = {
+    open: openPanel,
+    toggle: togglePanel,
+    close: () => { state.open = false; panel.classList.remove("open"); },
+    onNavigate: refreshContext,
+    refreshAuth: fetchMe,
+    isOpen: () => state.open,
   };
 
   renderSubbar();

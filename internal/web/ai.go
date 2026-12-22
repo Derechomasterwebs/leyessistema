@@ -48,6 +48,7 @@ func (s *Server) handleAIMe(w http.ResponseWriter, r *http.Request) {
 	resp := map[string]any{
 		"botConfigured": s.tg != nil && s.tg.IsConfigured(),
 		"botUsername":   "",
+		"botUrl":        s.telegramBotStartURL(),
 		"aiConfigured":  s.ai != nil && s.ai.HasAnyKey(),
 		"status":        "guest",
 	}
@@ -107,7 +108,7 @@ func (s *Server) handleAITelegramAuth(w http.ResponseWriter, r *http.Request) {
 		}(u)
 	}
 
-	rawToken, exp, err := s.tg.CreateSession(r.Context(), u.TelegramID)
+	rawToken, exp, err := s.tg.CreateSessionWithMeta(r.Context(), u.TelegramID, clientIP(r), r.UserAgent())
 	if err != nil {
 		log.Printf("[ai-auth] create session error for %d: %v", u.TelegramID, err)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "No se pudo crear la sesión."})
@@ -169,6 +170,14 @@ func (s *Server) handleAIDeleteMe(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "No hay sesión de Telegram activa."})
 		return
 	}
+	// Prevent bypassing the Telegram PIN confirmation required for full account deletion.
+	if s.tg != nil && s.tg.IsConfigured() {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error":    "Por seguridad, confirma el borrado con PIN de Telegram en /privacidad#derechos.",
+			"redirect": "/privacidad#derechos",
+		})
+		return
+	}
 	if err := s.tg.DeleteUser(r.Context(), u.TelegramID); err != nil {
 		log.Printf("[ai-auth] delete-me error for %d: %v", u.TelegramID, err)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "No se pudieron borrar tus datos."})
@@ -202,6 +211,13 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 	if !s.isSameOrigin(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "Origen no autorizado."})
 		return
+	}
+	if s.guard != nil {
+		if ok, reason := s.guard.AllowHeavyTask(); !ok {
+			w.Header().Set("Retry-After", "60")
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": reason})
+			return
+		}
 	}
 	if s.ai == nil || !s.ai.HasAnyKey() {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "El servidor no tiene claves IA (Groq/Gemini) configuradas en /admin. Puedes usar el modo 'Mi API (BYOK)'."})

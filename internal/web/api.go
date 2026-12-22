@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"html"
 	"net/http"
 	"strconv"
 	"strings"
@@ -13,7 +12,6 @@ import (
 	"github.com/Derechomasterwebs/leyessistema/internal/boe"
 	"github.com/Derechomasterwebs/leyessistema/internal/db"
 	"github.com/Derechomasterwebs/leyessistema/internal/pdf"
-	"github.com/Derechomasterwebs/leyessistema/internal/timemachine"
 )
 
 func (s *Server) handleOpenAPI(w http.ResponseWriter, r *http.Request) {
@@ -552,75 +550,22 @@ func (s *Server) handleNormaPDF(w http.ResponseWriter, r *http.Request, idBoe st
 		return
 	}
 	cd := sanitizeDate(r.URL.Query().Get("fecha"))
-	fPubISO := boe.FormatDateISO(n.FechaPublicacion)
-	fVigISO := boe.FormatDateISO(n.FechaVigencia)
-	fBajaISO := boe.FormatDateISO(n.FechaDerogacion)
-	if fBajaISO == "" {
-		fBajaISO = boe.FormatDateISO(n.FechaAnulacion)
+	htmlDoc, filename, _, _, err := s.buildNormaPDFHTML(ctx, n.IDBOE, cd)
+	if err != nil {
+		http.Error(w, "Error preparando PDF: "+err.Error(), http.StatusInternalServerError)
+		return
 	}
-	yaDer := cd != "" && (n.EstatusDerogacion == "S" || n.EstatusAnulacion == "S" || n.VigenciaAgotada == "S") && fBajaISO != "" && fBajaISO <= cd
-
-	bloques := s.loadBloques(ctx, idBoe)
-	artViews, _ := s.loadArticuloViews(ctx, n, "", true, 0, 0, cd, fPubISO, fBajaISO, fVigISO, yaDer)
-
-	var htmlBuf bytes.Buffer
-	fechaEtq := fmt.Sprintf("Edición consolidada vigente (%s)", boe.FormatDateHuman(timemachine.HoyISO()))
-	if cd != "" {
-		fechaEtq = fmt.Sprintf("Edición Máquina del Tiempo (redacción vigente a %s)", boe.FormatDateHuman(cd))
-	}
-	htmlBuf.WriteString(`<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><style>
-@page { size: A4; margin: 20mm 18mm; }
-body { font-family: Georgia, serif; color: #0f172a; line-height: 1.5; font-size: 10.5pt; }
-.cover { page-break-after: always; padding-top: 24mm; }
-.kicker { font-family: sans-serif; font-size: 8.5pt; letter-spacing: 0.08em; color: #1d4ed8; font-weight: 700; }
-h1 { font-size: 20pt; margin: 10px 0 18px; }
-.meta { font-family: sans-serif; font-size: 9pt; border: 1px solid #cbd5e1; padding: 12px; border-radius: 6px; margin-bottom: 18px; }
-.toc ol { font-family: sans-serif; font-size: 9pt; padding-left: 18px; }
-.jer { font-family: sans-serif; font-size: 9pt; font-weight: 700; color: #1d4ed8; margin: 18px 0 8px; padding-left: 8px; border-left: 3px solid #1d4ed8; }
-.art { margin-bottom: 14px; page-break-inside: avoid; }
-.art h3 { font-family: sans-serif; font-size: 10.5pt; margin: 0 0 4px; }
-.art.der { opacity: 0.65; }
-table { border-collapse: collapse; width: 100%; font-size: 9pt; margin: 8px 0; }
-th, td { border: 1px solid #cbd5e1; padding: 4px 6px; }
-</style></head><body><section class="cover">`)
-	fmt.Fprintf(&htmlBuf, `<div class="kicker">CÓDIGO JURÍDICO · LEGISLACIÓN ESPAÑOLA CONSOLIDADA</div><h1>%s</h1>`, html.EscapeString(n.Titulo))
-	fmt.Fprintf(&htmlBuf, `<div class="meta"><strong>Identificador BOE:</strong> %s<br><strong>Rango / Ámbito:</strong> %s · %s<br><strong>Vigencia:</strong> %s<br><strong>Preceptos:</strong> %d · <strong>Bloques:</strong> %d<br><strong>Fuente:</strong> %s/l/%s/title1</div>`,
-		html.EscapeString(n.IDBOE), html.EscapeString(n.Rango), html.EscapeString(n.Ambito), html.EscapeString(fechaEtq), len(artViews), len(bloques), html.EscapeString(s.cfg.SiteURL), html.EscapeString(n.IDBOE))
-	if len(bloques) > 1 {
-		htmlBuf.WriteString(`<div class="toc"><h2>Sumario</h2><ol>`)
-		for _, b := range bloques {
-			fmt.Fprintf(&htmlBuf, `<li><strong>%s</strong> (%s)</li>`, html.EscapeString(b.Nombre), html.EscapeString(b.RangoTexto))
-		}
-		htmlBuf.WriteString(`</ol></div>`)
-	}
-	htmlBuf.WriteString(`</section>`)
-	for _, a := range artViews {
-		if a.JerarquiaNueva != "" {
-			fmt.Fprintf(&htmlBuf, `<div class="jer">%s</div>`, html.EscapeString(a.JerarquiaNueva))
-		}
-		cls := "art"
-		if a.EsDerogado {
-			cls = "art der"
-		}
-		fmt.Fprintf(&htmlBuf, `<article class="%s"><h3>%s</h3>%s</article>`, cls, html.EscapeString(a.Titulo), a.BodyHTML)
-	}
-	htmlBuf.WriteString(`</body></html>`)
-
-	cacheKey := fmt.Sprintf("%s|%s|%s", n.IDBOE, n.FechaActualizacionBOE, cd)
-	pdfPath, err := s.pdf.RenderOrCached(ctx, cacheKey, htmlBuf.Bytes())
+	cacheKey := fmt.Sprintf("%s|%s|%s|%s", pdfTemplateVersion, n.IDBOE, n.FechaActualizacionBOE, cd)
+	pdfPath, err := s.pdf.RenderOrCached(ctx, cacheKey, htmlDoc)
 	if err != nil {
 		if errors.Is(err, pdf.ErrUnavailable) {
 			// Graceful fallback: return printable HTML with auto-print hint
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_, _ = w.Write(bytes.Replace(htmlBuf.Bytes(), []byte("</body>"), []byte(`<script>window.onload=()=>window.print()</script></body>`), 1))
+			_, _ = w.Write(bytes.Replace(htmlDoc, []byte("</body>"), []byte(`<script>window.onload=()=>window.print()</script></body>`), 1))
 			return
 		}
 		http.Error(w, "Error generando PDF: "+err.Error(), http.StatusInternalServerError)
 		return
-	}
-	filename := fmt.Sprintf("%s.pdf", n.IDBOE)
-	if cd != "" {
-		filename = fmt.Sprintf("%s-%s.pdf", n.IDBOE, cd)
 	}
 	w.Header().Set("Content-Type", "application/pdf")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))

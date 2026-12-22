@@ -166,6 +166,7 @@ func (s *Server) handleAdminDashboard(w http.ResponseWriter, r *http.Request) {
 		Cfg             any
 		Flash           string
 		Stats           any
+		Guard           any
 		Runs            []runRow
 	}{
 		baseView:       bv,
@@ -182,6 +183,7 @@ func (s *Server) handleAdminDashboard(w http.ResponseWriter, r *http.Request) {
 		Cfg:            s.cfg,
 		Flash:          r.URL.Query().Get("msg"),
 		Stats:          stats,
+		Guard:          s.guard.Snapshot(),
 		Runs:           runs,
 	}, http.StatusOK)
 }
@@ -242,6 +244,16 @@ func (s *Server) handleAdminTriggerJob(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 		msg = "Garbage Collector iniciado en segundo plano."
+	case "prune-pdf":
+		removed, freed := s.pdf.PruneCache(50<<20, 24*time.Hour)
+		msg = fmt.Sprintf("Caché PDF podada: %d archivos eliminados (%.1f MB liberados).", removed, float64(freed)/(1<<20))
+	case "recalc-blacklist":
+		removed, kept, err := s.sync.RecalcBlacklist(r.Context())
+		if err != nil {
+			msg = "Error recalculando lista negra: " + err.Error()
+		} else {
+			msg = fmt.Sprintf("Lista negra recalculada (%d años de retención): %d normas liberadas para próxima sincronización, %d mantenidas.", s.cfg.RetentionYears, removed, kept)
+		}
 	case "alias-ia":
 		go func() {
 			_, err := s.aliasIA.Run(context.Background(), s.cfg.GroqDailyLimit, true)
@@ -417,6 +429,11 @@ func (s *Server) handleAdminSaveConfig(w http.ResponseWriter, r *http.Request) {
 		ov["enable_scheduler"] = "true"
 	} else {
 		ov["enable_scheduler"] = "false"
+	}
+	if r.FormValue("tutorial_enabled") == "1" {
+		ov["tutorial_enabled"] = "true"
+	} else {
+		ov["tutorial_enabled"] = "false"
 	}
 
 	clearGroq := r.FormValue("clear_groq") == "1"

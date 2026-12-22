@@ -1,0 +1,389 @@
+/* ==========================================================================
+   LEX Workspace: Right-aligned horizontal tabs bar (Edge/Samsung style),
+   internal bookmarks, PDF progress toast, Telegram account & mobile polish.
+   ========================================================================== */
+
+body.has-lex-bar #btn-ai-fab {
+  display: none !important;
+}
+
+#lex-del-step2[hidden] {
+  display: none !important;
+}
+
+body.has-lex-bar .articulo-card {
+  scroll-margin-top: calc(var(--lex-topbar-real-h, 58px) + 58px);
+}
+
+#lex-tabs-bar {
+  position: sticky;
+  top: var(--lex-topbar-real-h, var(--topbar-h, 58px));
+  z-index: 28;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 5px 12px;
+  background: var(--surface, #fff);
+  border-bottom: 1px solid var(--border, #e2e8f0);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
+  min-height: 40px;
+}
+
+.lex-tabs-scroll {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  max-width: min(68vw, 900px);
+  padding: 1px 0;
+}
+.lex-tabs-scroll::-webkit-scrollbar { display: none; }
+
+.lex-tab-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  max-width: 190px;
+  height: 28px;
+  padding: 0 8px 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border, #cbd5e1);
+  background: var(--bg, #f8fafc);
+  color: var(--text, #0f172a);
+  font-size: 0.76rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+  white-space: nowrap;
+}
+.lex-tab-chip:hover {
+  border-color: var(--primary, #1d4ed8);
+}
+.lex-tab-chip.active {
+  background: var(--primary-soft, #eff6ff);
+  border-color: var(--primary, #1d4ed8);
+  color: var(--primary, #1d4ed8);
+  font-weight: 700;
+}
+.lex-tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lex-tab-close {
+  border: none;
+  background: transparent;
+  color: inherit;
+  opacity: 0.65;
+  cursor: pointer;
+  font-size: 0.75rem;
+  line-height: 1;
+  padding: 2px 3px;
+  border-radius: 50%;
+}
+.lex-tab-close:hover {
+  opacity: 1;
+  background: rgba(15, 23, 42, 0.1);
+}
+
+.lex-bar-divider {
+  width: 1px;
+  height: 20px;
+  background: var(--border, #cbd5e1);
+  flex: 0 0 auto;
+}
+
+.lex-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+}
+
+.lex-bar-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 29px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border, #cbd5e1);
+  background: var(--surface, #fff);
+  color: var(--text, #0f172a);
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+}
+.lex-bar-btn:hover {
+  border-color: var(--primary, #1d4ed8);
+  background: var(--primary-soft, #eff6ff);
+}
+.lex-bar-btn.lex-ai-dock-btn {
+  background: linear-gradient(135deg, var(--primary, #1d4ed8), #4f46e5);
+  color: #fff;
+  border-color: transparent;
+}
+.lex-bar-btn.lex-ai-dock-btn:hover {
+  filter: brightness(1.06);
+  background: linear-gradient(135deg, var(--primary, #1d4ed8), #4f46e5);
+}
+.lex-bar-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  font-size: 0.66rem;
+  font-weight: 700;
+  background: var(--primary, #1d4ed8);
+  color: #fff;
+}
+
+/* Popover panel for bookmarks / account / tabs sheet */
+.lex-popover {
+  position: fixed;
+  top: calc(var(--lex-topbar-real-h, 58px) + 46px);
+  right: 12px;
+  z-index: 60;
+  width: min(360px, calc(100vw - 24px));
+  max-height: min(72dvh, 540px);
+  display: flex;
+  flex-direction: column;
+  background: var(--surface, #fff);
+  color: var(--text, #0f172a);
+  border: 1px solid var(--border, #cbd5e1);
+  border-radius: 14px;
+  box-shadow: 0 18px 40px rgba(15, 23, 42, 0.22);
+  overflow: hidden;
+}
+.lex-popover[hidden] { display: none !important; }
+.lex-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--border, #e2e8f0);
+  font-weight: 700;
+  font-size: 0.9rem;
+}
+.lex-popover-body {
+  padding: 10px 12px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.lex-bm-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 10px;
+  background: var(--bg, #f8fafc);
+}
+.lex-bm-title {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text, #0f172a);
+  text-decoration: none;
+}
+.lex-bm-title:hover { color: var(--primary, #1d4ed8); }
+.lex-bm-meta {
+  font-size: 0.72rem;
+  color: var(--text-muted, #64748b);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+.lex-bm-actions {
+  display: flex;
+  gap: 5px;
+}
+.lex-bm-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border, #e2e8f0);
+}
+.lex-bm-form input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border, #cbd5e1);
+  background: var(--surface, #fff);
+  color: var(--text, #0f172a);
+  font-size: 0.82rem;
+}
+
+/* PDF queue progress toast */
+#lex-pdf-toast-stack {
+  position: fixed;
+  right: 14px;
+  bottom: 18px;
+  z-index: 65;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(330px, calc(100vw - 28px));
+  pointer-events: none;
+}
+.lex-pdf-toast {
+  pointer-events: auto;
+  background: var(--surface, #fff);
+  color: var(--text, #0f172a);
+  border: 1px solid var(--border, #cbd5e1);
+  border-radius: 12px;
+  padding: 11px 13px;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.2);
+  font-size: 0.8rem;
+}
+.lex-pdf-toast-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 700;
+  margin-bottom: 5px;
+}
+.lex-pdf-progress-track {
+  width: 100%;
+  height: 7px;
+  background: var(--bg, #e2e8f0);
+  border-radius: 99px;
+  overflow: hidden;
+  margin: 6px 0;
+}
+.lex-pdf-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--primary, #1d4ed8), #4f46e5);
+  border-radius: 99px;
+  transition: width 0.35s ease;
+}
+.lex-pdf-toast-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 7px;
+}
+
+/* Subtle non-intrusive toast (e.g. follow Telegram hint) */
+#lex-subtle-toast {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 20px;
+  z-index: 68;
+  max-width: min(440px, calc(100vw - 28px));
+  background: var(--surface, #fff);
+  color: var(--text, #0f172a);
+  border: 1px solid var(--border, #cbd5e1);
+  border-radius: 12px;
+  padding: 10px 14px;
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.18);
+  font-size: 0.82rem;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+#lex-subtle-toast[hidden] { display: none !important; }
+
+/* Mobile improvements (Edge / Samsung Internet style bottom right-friendly dock) */
+@media (max-width: 960px) {
+  #sidebar, #drawer {
+    height: 100dvh;
+  }
+}
+
+@media (max-width: 768px) {
+  #topbar {
+    gap: 6px;
+    padding: 7px 10px;
+  }
+  .topbar-right {
+    gap: 4px;
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    max-width: 100%;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .topbar-right::-webkit-scrollbar { display: none; }
+  .date-input {
+    font-size: 0.78rem;
+    min-height: 36px;
+  }
+
+  #lex-tabs-bar {
+    position: fixed;
+    top: auto;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    z-index: 42;
+    justify-content: space-between;
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
+    border-top: 1px solid var(--border, #cbd5e1);
+    border-bottom: none;
+    box-shadow: 0 -4px 16px rgba(15, 23, 42, 0.1);
+  }
+  .lex-tabs-scroll {
+    max-width: calc(100vw - 185px);
+  }
+  .lex-bar-btn {
+    height: 36px;
+    padding: 0 10px;
+    font-size: 0.78rem;
+  }
+  .lex-bar-btn .lex-btn-text {
+    display: none;
+  }
+  .lex-popover {
+    top: auto;
+    bottom: calc(56px + env(safe-area-inset-bottom, 0px));
+    left: 10px;
+    right: 10px;
+    width: auto;
+    max-height: 68dvh;
+  }
+  #reader {
+    padding-bottom: calc(92px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+  #btn-scroll-top {
+    bottom: calc(62px + env(safe-area-inset-bottom, 0px)) !important;
+    right: 12px !important;
+  }
+  #lex-pdf-toast-stack {
+    bottom: calc(62px + env(safe-area-inset-bottom, 0px));
+    right: 10px;
+    left: 10px;
+    width: auto;
+  }
+  #lex-subtle-toast {
+    bottom: calc(62px + env(safe-area-inset-bottom, 0px));
+  }
+  #ai-panel {
+    height: 100dvh !important;
+    max-height: 100dvh !important;
+  }
+}
+
+@media print {
+  #lex-tabs-bar, .lex-popover, #lex-pdf-toast-stack, #lex-subtle-toast {
+    display: none !important;
+  }
+}

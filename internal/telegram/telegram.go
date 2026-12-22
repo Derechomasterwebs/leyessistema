@@ -14,7 +14,10 @@ import (
 	"html"
 	"io"
 	"log"
+	"mime/multipart"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,7 +30,7 @@ import (
 
 const (
 	SessionCookieName = "lex_ai_session"
-	sessionTTL        = 30 * 24 * time.Hour
+	sessionTTL        = 180 * 24 * time.Hour
 	maxAuthAge        = 24 * time.Hour
 )
 
@@ -388,24 +391,90 @@ func (s *Service) EffectiveLimit(u User) int {
 	return 40
 }
 
+// SessionInfo describes an active logged-in session without exposing its token hash.
+type SessionInfo struct {
+	ID          string `json:"id"`
+	DeviceLabel string `json:"deviceLabel"`
+	IP          string `json:"ip"`
+	CreatedAt   string `json:"createdAt"`
+	LastSeenAt  string `json:"lastSeenAt"`
+	ExpiresAt   string `json:"expiresAt"`
+	IsCurrent   bool   `json:"isCurrent"`
+}
+
+func summarizeUserAgent(ua string) string {
+	u := strings.ToLower(ua)
+	osName := "Dispositivo"
+	switch {
+	case strings.Contains(u, "android"):
+		osName = "Android"
+	case strings.Contains(u, "iphone"):
+		osName = "iPhone"
+	case strings.Contains(u, "ipad"):
+		osName = "iPad"
+	case strings.Contains(u, "windows"):
+		osName = "Windows"
+	case strings.Contains(u, "mac os x") || strings.Contains(u, "macintosh"):
+		osName = "macOS"
+	case strings.Contains(u, "linux"):
+		osName = "Linux"
+	}
+	br := "Navegador"
+	switch {
+	case strings.Contains(u, "edg/"):
+		br = "Edge"
+	case strings.Contains(u, "samsungbrowser"):
+		br = "Samsung Internet"
+	case strings.Contains(u, "firefox/"):
+		br = "Firefox"
+	case strings.Contains(u, "opr/") || strings.Contains(u, "opera"):
+		br = "Opera"
+	case strings.Contains(u, "chrome/") || strings.Contains(u, "crios"):
+		br = "Chrome"
+	case strings.Contains(u, "safari/"):
+		br = "Safari"
+	}
+	return br + " · " + osName
+}
+
 // CreateSession generates a cryptographically random opaque session token stored hashed in SQLite.
 func (s *Service) CreateSession(ctx context.Context, telegramID int64) (rawToken string, expiresAt time.Time, err error) {
+	return s.CreateSessionWithMeta(ctx, telegramID, "", "")
+}
+
+// CreateSessionWithMeta creates a session and records lightweight device metadata for session management.
+func (s *Service) CreateSessionWithMeta(ctx context.Context, telegramID int64, ip, ua string) (rawToken string, expiresAt time.Time, err error) {
 	rawBytes := make([]byte, 32)
 	if _, err = rand.Read(rawBytes); err != nil {
 		return "", time.Time{}, err
 	}
 	rawToken = hex.EncodeToString(rawBytes)
 	hash := hashToken(rawToken)
+	sidBytes := make([]byte, 8)
+	_, _ = rand.Read(sidBytes)
+	sid := hex.EncodeToString(sidBytes)
 	now := time.Now().UTC()
+	nowStr := now.Format(time.RFC3339)
 	expiresAt = now.Add(sessionTTL)
+	expStr := expiresAt.Format(time.RFC3339)
+	ip = truncateStr(strings.TrimSpace(ip), 64)
+	ua = truncateStr(strings.TrimSpace(ua), 220)
+	dev := summarizeUserAgent(ua)
 
-	err = s.db.WithWriteLock(func() error {
-		_, e := s.db.SQL().ExecContext(ctx,
+	err = s.db.WithWriteTx(ctx, func(tx *sql.Tx) error {
+		if _, e := tx.ExecContext(ctx,
 			`INSERT INTO ai_sessions(token_hash, telegram_id, created_at, expires_at, last_used_at)
 			 VALUES(?,?,?,?,?)`,
-			hash, telegramID, now.Format(time.RFC3339), expiresAt.Format(time.RFC3339), now.Format(time.RFC3339),
+			hash, telegramID, nowStr, expStr, nowStr,
+		); e != nil {
+			return e
+		}
+		_, _ = tx.ExecContext(ctx,
+			`INSERT OR REPLACE INTO ai_session_meta(token_hash, session_id, telegram_id, ip, user_agent, device_label, last_seen_at)
+			 VALUES(?,?,?,?,?,?,?)`,
+			hash, sid, telegramID, ip, ua, dev, nowStr,
 		)
-		return e
+		return nil
 	})
 	return rawToken, expiresAt, err
 }
@@ -417,18 +486,37 @@ func (s *Service) ValidateSession(ctx context.Context, rawToken string) (User, b
 	}
 	hash := hashToken(rawToken)
 	var telegramID int64
-	var expStr string
+	var expStr, lastUsedStr string
 	err := s.db.SQL().QueryRowContext(ctx,
-		`SELECT telegram_id, expires_at FROM ai_sessions WHERE token_hash = ?`, hash).
-		Scan(&telegramID, &expStr)
+		`SELECT telegram_id, expires_at, last_used_at FROM ai_sessions WHERE token_hash = ?`, hash).
+		Scan(&telegramID, &expStr, &lastUsedStr)
 	if err != nil {
 		return User{}, false
 	}
+	now := time.Now().UTC()
 	exp, err := time.Parse(time.RFC3339, expStr)
-	if err != nil || time.Now().UTC().After(exp) {
+	if err != nil || now.After(exp) {
 		_ = s.DeleteSession(ctx, rawToken)
 		return User{}, false
 	}
+	// Throttled sliding renewal: write only once every 24h to minimize SQLite write contention.
+	lastUsed, luErr := time.Parse(time.RFC3339, lastUsedStr)
+	if luErr != nil || now.Sub(lastUsed) > 24*time.Hour {
+		newExp := exp
+		if exp.Sub(now) < sessionTTL/2 {
+			newExp = now.Add(sessionTTL)
+		}
+		nowStr := now.Format(time.RFC3339)
+		newExpStr := newExp.Format(time.RFC3339)
+		go func() {
+			_ = s.db.WithWriteLock(func() error {
+				_, _ = s.db.SQL().Exec(`UPDATE ai_sessions SET last_used_at=?, expires_at=? WHERE token_hash=?`, nowStr, newExpStr, hash)
+				_, _ = s.db.SQL().Exec(`UPDATE ai_session_meta SET last_seen_at=? WHERE token_hash=?`, nowStr, hash)
+				return nil
+			})
+		}()
+	}
+
 	u, err := s.GetUser(ctx, telegramID)
 	if err != nil {
 		return User{}, false
@@ -436,28 +524,134 @@ func (s *Service) ValidateSession(ctx context.Context, rawToken string) (User, b
 	return u, true
 }
 
+func (s *Service) ListSessions(ctx context.Context, telegramID int64, currentRawToken string) ([]SessionInfo, error) {
+	curHash := ""
+	if strings.TrimSpace(currentRawToken) != "" {
+		curHash = hashToken(strings.TrimSpace(currentRawToken))
+	}
+	rows, err := s.db.SQL().QueryContext(ctx,
+		`SELECT s.token_hash, COALESCE(m.session_id, substr(s.token_hash, 1, 12)),
+		        COALESCE(m.device_label, 'Navegador'), COALESCE(m.ip, ''),
+		        s.created_at, COALESCE(m.last_seen_at, s.last_used_at), s.expires_at
+		 FROM ai_sessions s
+		 LEFT JOIN ai_session_meta m ON m.token_hash = s.token_hash
+		 WHERE s.telegram_id = ?
+		 ORDER BY s.last_used_at DESC
+		 LIMIT 30`, telegramID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	now := time.Now().UTC()
+	out := make([]SessionInfo, 0)
+	for rows.Next() {
+		var th string
+		var si SessionInfo
+		if rows.Scan(&th, &si.ID, &si.DeviceLabel, &si.IP, &si.CreatedAt, &si.LastSeenAt, &si.ExpiresAt) == nil {
+			if exp, err := time.Parse(time.RFC3339, si.ExpiresAt); err == nil && now.After(exp) {
+				continue
+			}
+			si.IsCurrent = curHash != "" && subtle.ConstantTimeCompare([]byte(th), []byte(curHash)) == 1
+			out = append(out, si)
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) RevokeOtherSessions(ctx context.Context, telegramID int64, currentRawToken string) (int64, error) {
+	curHash := hashToken(strings.TrimSpace(currentRawToken))
+	var affected int64
+	err := s.db.WithWriteTx(ctx, func(tx *sql.Tx) error {
+		_, _ = tx.ExecContext(ctx, `DELETE FROM ai_session_meta WHERE telegram_id = ? AND token_hash <> ?`, telegramID, curHash)
+		res, e := tx.ExecContext(ctx, `DELETE FROM ai_sessions WHERE telegram_id = ? AND token_hash <> ?`, telegramID, curHash)
+		if e != nil {
+			return e
+		}
+		affected, _ = res.RowsAffected()
+		return nil
+	})
+	return affected, err
+}
+
+func (s *Service) RevokeSessionByID(ctx context.Context, telegramID int64, sessionID string) error {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return fmt.Errorf("id de sesión vacío")
+	}
+	return s.db.WithWriteTx(ctx, func(tx *sql.Tx) error {
+		var th string
+		err := tx.QueryRowContext(ctx,
+			`SELECT token_hash FROM ai_session_meta WHERE telegram_id = ? AND session_id = ?`, telegramID, sessionID).Scan(&th)
+		if err != nil {
+			// Fallback match on prefix if legacy session without meta row
+			_, e := tx.ExecContext(ctx,
+				`DELETE FROM ai_sessions WHERE telegram_id = ? AND substr(token_hash, 1, 12) = ?`, telegramID, sessionID)
+			return e
+		}
+		_, _ = tx.ExecContext(ctx, `DELETE FROM ai_session_meta WHERE token_hash = ?`, th)
+		_, e := tx.ExecContext(ctx, `DELETE FROM ai_sessions WHERE telegram_id = ? AND token_hash = ?`, telegramID, th)
+		return e
+	})
+}
+
 func (s *Service) DeleteSession(ctx context.Context, rawToken string) error {
 	if strings.TrimSpace(rawToken) == "" {
 		return nil
 	}
 	hash := hashToken(rawToken)
-	return s.db.WithWriteLock(func() error {
-		_, err := s.db.SQL().ExecContext(ctx, `DELETE FROM ai_sessions WHERE token_hash = ?`, hash)
+	return s.db.WithWriteTx(ctx, func(tx *sql.Tx) error {
+		_, _ = tx.ExecContext(ctx, `DELETE FROM ai_session_meta WHERE token_hash = ?`, hash)
+		_, err := tx.ExecContext(ctx, `DELETE FROM ai_sessions WHERE token_hash = ?`, hash)
 		return err
 	})
 }
 
-// DeleteUser permanently deletes a user's AI record, active sessions and daily usage stats.
+// CleanupExpiredSessions deletes expired sessions and orphaned metadata rows.
+func (s *Service) CleanupExpiredSessions(ctx context.Context) error {
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	return s.db.WithWriteTx(ctx, func(tx *sql.Tx) error {
+		_, _ = tx.ExecContext(ctx, `DELETE FROM ai_session_meta WHERE token_hash IN (SELECT token_hash FROM ai_sessions WHERE expires_at < ?)`, nowStr)
+		_, err := tx.ExecContext(ctx, `DELETE FROM ai_sessions WHERE expires_at < ?`, nowStr)
+		return err
+	})
+}
+
+// SendDeletePIN sends a one-time 6-digit confirmation PIN to the user's Telegram chat.
+func (s *Service) SendDeletePIN(ctx context.Context, telegramID int64, pin string) error {
+	token := strings.TrimSpace(s.getConfig().TelegramBotToken)
+	if token == "" {
+		return fmt.Errorf("bot de Telegram no configurado")
+	}
+	msg := fmt.Sprintf("🔐 <b>Código de confirmación para borrar tus datos</b>\n\nIntroduce este PIN en la página de Privacidad:\n\n<code>%s</code>\n\n⏳ Caduca en 5 minutos.\nSi no has solicitado borrar tu cuenta, ignora este mensaje y cierra tus otras sesiones desde el portal.",
+		html.EscapeString(pin))
+	return s.botCall(ctx, token, "sendMessage", map[string]any{
+		"chat_id":    telegramID,
+		"text":       msg,
+		"parse_mode": "HTML",
+	}, nil)
+}
+
+// DeleteUser permanently deletes a user's account, sessions, metadata, synced tabs,
+// internal bookmarks, law follows, and daily usage stats in a single transaction.
 func (s *Service) DeleteUser(ctx context.Context, telegramID int64) error {
 	return s.db.WithWriteTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM ai_sessions WHERE telegram_id = ?`, telegramID); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM ai_usage WHERE telegram_id = ?`, telegramID); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM ai_users WHERE telegram_id = ?`, telegramID); err != nil {
-			return err
+		for _, q := range []string{
+			`DELETE FROM user_workspace_tabs WHERE telegram_id = ?`,
+			`DELETE FROM user_bookmarks WHERE telegram_id = ?`,
+			`DELETE FROM user_law_follows WHERE telegram_id = ?`,
+			`DELETE FROM ai_session_meta WHERE telegram_id = ?`,
+			`DELETE FROM ai_sessions WHERE telegram_id = ?`,
+			`DELETE FROM ai_usage WHERE telegram_id = ?`,
+			`DELETE FROM ai_users WHERE telegram_id = ?`,
+		} {
+			if _, err := tx.ExecContext(ctx, q, telegramID); err != nil {
+				// Ignore missing optional tables only if a very old test DB didn't migrate yet.
+				if strings.Contains(err.Error(), "no such table") {
+					continue
+				}
+				return err
+			}
 		}
 		return nil
 	})
@@ -796,13 +990,13 @@ func (s *Service) handleBotCommand(ctx context.Context, token string, chatID, fr
 		if s.isApprover(ctx, fromID) {
 			_ = s.botCall(ctx, token, "sendMessage", map[string]any{
 				"chat_id":    chatID,
-				"text":       "<b>Panel de aprobaciones Chat IA</b>\nComandos disponibles:\n• /pendientes — Ver solicitudes pendientes\n• /aprobar &lt;id&gt;\n• /rechazar &lt;id&gt;\n• /revocar &lt;id&gt;",
+				"text":       "<b>Panel de aprobaciones Chat IA</b>\nComandos disponibles:\n• /pendientes — Ver solicitudes pendientes\n• /aprobar &lt;id&gt;\n• /rechazar &lt;id&gt;\n• /revocar &lt;id&gt;\n\nTambién recibirás aquí los PDFs y avisos de las leyes que sigas.",
 				"parse_mode": "HTML",
 			}, nil)
 		} else {
 			_ = s.botCall(ctx, token, "sendMessage", map[string]any{
 				"chat_id":    chatID,
-				"text":       fmt.Sprintf("Hola %s. Tu Telegram ID es <code>%d</code>. Inicia sesión desde el widget en la web para solicitar acceso al Chat IA.", html.EscapeString(fromName), fromID),
+				"text":       fmt.Sprintf("✅ <b>¡Canal activado, %s!</b>\nA partir de ahora podremos enviarte:\n• PDFs generados en segundo plano.\n• Avisos cuando cambien las leyes que sigas.\n\n<i>Nota:</i> tu cuenta ya sirve para sincronizar pestañas y marcadores. El uso de la IA con nuestras APIs sigue requiriendo aprobación del administrador.\n\nTu Telegram ID: <code>%d</code>", html.EscapeString(fromName), fromID),
 				"parse_mode": "HTML",
 			}, nil)
 		}
@@ -882,6 +1076,145 @@ func (s *Service) botCall(ctx context.Context, token, method string, payload any
 		return json.Unmarshal(body, out)
 	}
 	return nil
+}
+
+func (s *Service) SendDocument(ctx context.Context, chatID int64, filename, filePath, caption string) error {
+	token := strings.TrimSpace(s.getConfig().TelegramBotToken)
+	if token == "" {
+		return fmt.Errorf("bot de Telegram no configurado")
+	}
+	if chatID <= 0 {
+		return fmt.Errorf("chat_id inválido")
+	}
+	st, err := os.Stat(filePath)
+	if err != nil {
+		return fmt.Errorf("no se pudo leer el PDF: %w", err)
+	}
+	// Telegram Bot API limit for sendDocument is 50 MB; fallback to a download link if larger.
+	const maxTelegramFileBytes = 49 << 20
+	if st.Size() > maxTelegramFileBytes {
+		idBoe := strings.TrimSuffix(filepath.Base(filename), ".pdf")
+		if idx := strings.Index(idBoe, "-20"); idx > 0 {
+			idBoe = idBoe[:idx]
+		}
+		link := strings.TrimRight(s.getConfig().SiteURL, "/") + "/l/" + idBoe + "/pdf"
+		msg := fmt.Sprintf("%s\n\n⚠️ El archivo ocupa %.1f MB (supera el límite de 50 MB de Telegram). Descárgalo directamente aquí:\n%s",
+			caption, float64(st.Size())/(1<<20), html.EscapeString(link))
+		return s.botCall(ctx, token, "sendMessage", map[string]any{
+			"chat_id":                  chatID,
+			"text":                     msg,
+			"parse_mode":               "HTML",
+			"disable_web_page_preview": true,
+		}, nil)
+	}
+
+	f, err := os.Open(filePath)
+	if err != nil {
+		return fmt.Errorf("error abriendo PDF: %w", err)
+	}
+	defer f.Close()
+
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	_ = mw.WriteField("chat_id", strconv.FormatInt(chatID, 10))
+	if caption != "" {
+		_ = mw.WriteField("caption", truncateStr(caption, 950))
+		_ = mw.WriteField("parse_mode", "HTML")
+	}
+	safeName := filepath.Base(strings.TrimSpace(filename))
+	if safeName == "" || safeName == "." {
+		safeName = "documento.pdf"
+	}
+	part, err := mw.CreateFormFile("document", safeName)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(part, f); err != nil {
+		return err
+	}
+	if err := mw.Close(); err != nil {
+		return err
+	}
+
+	apiURL := fmt.Sprintf("https://api.telegram.org/bot%s/sendDocument", token)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, &body)
+	if err != nil {
+		return fmt.Errorf("error creando petición sendDocument")
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	client := &http.Client{Timeout: 90 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		cleaned := strings.ReplaceAll(err.Error(), token, "[REDACTED]")
+		return fmt.Errorf("error de red enviando PDF a Telegram: %s", cleaned)
+	}
+	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg := strings.ReplaceAll(string(respBody), token, "[REDACTED]")
+		if strings.Contains(strings.ToLower(msg), "bot can't initiate") || strings.Contains(strings.ToLower(msg), "forbidden") {
+			return fmt.Errorf("primero pulsa Iniciar en @%s para autorizar mensajes", s.BotUsername())
+		}
+		return fmt.Errorf("error Telegram (%d): %s", resp.StatusCode, truncateStr(msg, 160))
+	}
+	return nil
+}
+
+// NotifyLawUpdated sends a Telegram alert to every user following idBoe in user_law_follows.
+func (s *Service) NotifyLawUpdated(ctx context.Context, idBoe string) int {
+	token := strings.TrimSpace(s.getConfig().TelegramBotToken)
+	if token == "" || s.db == nil {
+		return 0
+	}
+	idBoe = strings.ToUpper(strings.TrimSpace(idBoe))
+	if idBoe == "" {
+		return 0
+	}
+	var titulo string
+	_ = s.db.SQL().QueryRowContext(ctx, `SELECT titulo FROM normas WHERE id_boe = ?`, idBoe).Scan(&titulo)
+	if titulo == "" {
+		titulo = idBoe
+	}
+
+	rows, err := s.db.SQL().QueryContext(ctx,
+		`SELECT telegram_id FROM user_law_follows WHERE id_boe = ?`, idBoe)
+	if err != nil {
+		return 0
+	}
+	defer rows.Close()
+
+	var targets []int64
+	for rows.Next() {
+		var tid int64
+		if rows.Scan(&tid) == nil && tid > 0 {
+			targets = append(targets, tid)
+		}
+	}
+	if len(targets) == 0 {
+		return 0
+	}
+
+	link := strings.TrimRight(s.getConfig().SiteURL, "/") + "/l/" + idBoe + "/title1"
+	msg := fmt.Sprintf("🔔 <b>Actualización legislativa</b>\n<b>%s</b> (<code>%s</code>) ha sido actualizada en el BOE.\n\n<a href=\"%s\">Consultar norma actualizada →</a>",
+		html.EscapeString(truncateStr(titulo, 180)), html.EscapeString(idBoe), html.EscapeString(link))
+
+	sent := 0
+	for _, tid := range targets {
+		sendCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+		err := s.botCall(sendCtx, token, "sendMessage", map[string]any{
+			"chat_id":                  tid,
+			"text":                     msg,
+			"parse_mode":               "HTML",
+			"disable_web_page_preview": true,
+		}, nil)
+		cancel()
+		if err == nil {
+			sent++
+		} else {
+			log.Printf("[telegram] aviso ley %s a %d falló: %v", idBoe, tid, err)
+		}
+	}
+	return sent
 }
 
 func hashToken(raw string) string {

@@ -496,7 +496,19 @@
       }
     });
 
-    // In-view quick filter & hide repealed
+  }
+
+  function initPageDOM() {
+    // Render recent searches chips if slot exists
+    const recentSlot = document.getElementById("recent-searches-slot");
+    if (recentSlot) {
+      const hist = getSearchHistory();
+      if (hist.length) {
+        recentSlot.innerHTML = `<span style="font-size:0.78rem;color:var(--text-muted);">Búsquedas recientes:</span> ` +
+          hist.map((h) => `<a href="/buscar?q=${encodeURIComponent(h)}" class="art-btn">${escapeHtml(h)}</a>`).join(" ");
+      }
+    }
+
     const filterInput = document.getElementById("in-law-filter");
     const chkDerogados = document.getElementById("chk-hide-derogados");
     const applyFilter = () => {
@@ -600,23 +612,26 @@
       };
     }
 
-    // Inline Crónicas TS full review loader
-    document.addEventListener("toggle", async (ev) => {
-      const det = ev.target;
-      if (!det || !det.classList || !det.classList.contains("jurisprudencia-full") || !det.open) return;
-      if (det.dataset.loaded === "1") return;
-      const jid = det.dataset.jurisId;
-      const bodyEl = det.querySelector(".jurisprudencia-full-body");
-      if (!jid || !bodyEl) return;
-      try {
-        const resp = await fetch(`/api/v1/jurisprudencia/${encodeURIComponent(jid)}/html`);
-        if (!resp.ok) throw new Error();
-        bodyEl.innerHTML = await resp.text();
-        det.dataset.loaded = "1";
-      } catch {
-        bodyEl.textContent = "No se pudo cargar la reseña completa.";
-      }
-    }, true);
+    // Inline Crónicas TS full review loader (bind once globally)
+    if (!window.__lexToggleBound) {
+      window.__lexToggleBound = true;
+      document.addEventListener("toggle", async (ev) => {
+        const det = ev.target;
+        if (!det || !det.classList || !det.classList.contains("jurisprudencia-full") || !det.open) return;
+        if (det.dataset.loaded === "1") return;
+        const jid = det.dataset.jurisId;
+        const bodyEl = det.querySelector(".jurisprudencia-full-body");
+        if (!jid || !bodyEl) return;
+        try {
+          const resp = await fetch(`/api/v1/jurisprudencia/${encodeURIComponent(jid)}/html`);
+          if (!resp.ok) throw new Error();
+          bodyEl.innerHTML = await resp.text();
+          det.dataset.loaded = "1";
+        } catch {
+          bodyEl.textContent = "No se pudo cargar la reseña completa.";
+        }
+      }, true);
+    }
 
     // Highlight ?q=... terms inside opened article bodies (accent-insensitive)
     const urlQ = (new URL(window.location.href).searchParams.get("q") || "").trim();
@@ -635,8 +650,15 @@
     }
 
     focusHashArticle();
-    window.addEventListener("hashchange", focusHashArticle);
+    if (!window.__lexHashBound) {
+      window.__lexHashBound = true;
+      window.addEventListener("hashchange", focusHashArticle);
+    }
   }
 
-  document.addEventListener("DOMContentLoaded", initGlobalUI);
+  window.LEX_APP_REINIT = initPageDOM;
+  document.addEventListener("DOMContentLoaded", () => {
+    initGlobalUI();
+    initPageDOM();
+  });
 })();
