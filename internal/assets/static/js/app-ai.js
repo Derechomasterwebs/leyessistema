@@ -78,9 +78,15 @@
     }
   }
 
+  let serverTimeOffsetMs = 0;
+  function serverNow() {
+    return Date.now() + serverTimeOffsetMs;
+  }
+
   function daysLeft(chat) {
-    const exp = chat.expiresAt || (Date.now() + THIRTY_DAYS_MS);
-    return Math.max(0, Math.ceil((exp - Date.now()) / (24 * 60 * 60 * 1000)));
+    const now = serverNow();
+    const exp = chat.expiresAt || (now + THIRTY_DAYS_MS);
+    return Math.max(0, Math.ceil((exp - now) / (24 * 60 * 60 * 1000)));
   }
 
   function getActiveChat(create = false) {
@@ -442,13 +448,27 @@
   }
 
   let pendingPollTimer = null;
+  let pendingPollAttempts = 0;
+  let lastChatsEtag = "";
+  let lastAiVisSyncMs = 0;
+  const MAX_PENDING_POLLS = 30;
+
   function schedulePendingPoll() {
     clearTimeout(pendingPollTimer);
-    if (!isCloudSynced()) return;
-    if (!state.chats.some((c) => c.pending)) return;
+    if (!isCloudSynced() || !state.chats.some((c) => c.pending)) {
+      pendingPollAttempts = 0;
+      return;
+    }
+    if (pendingPollAttempts >= MAX_PENDING_POLLS) return;
+    const delay = pendingPollAttempts < 4 ? 2500 : pendingPollAttempts < 10 ? 4000 : 6000;
+    pendingPollAttempts++;
     pendingPollTimer = setTimeout(async () => {
+      if (document.visibilityState === "hidden") {
+        schedulePendingPoll();
+        return;
+      }
       await syncChatsFromServer(true);
-    }, 2500);
+    }, delay);
   }
 
   async function pushChatToServer(chat) {
@@ -468,7 +488,14 @@
           expiresAt: chat.expiresAt || (Date.now() + THIRTY_DAYS_MS),
         }),
       });
+      if (r.status === 409) {
+        // Server has a newer revision or active generation; pull authoritative state.
+        lastChatsEtag = "";
+        await syncChatsFromServer(true);
+        return;
+      }
       if (r.ok) {
+        lastChatsEtag = "";
         const d = await r.json().catch(() => ({}));
         if (d.expiresAt) {
           chat.expiresAt = d.expiresAt;
@@ -480,6 +507,7 @@
 
   async function deleteChatFromServer(id) {
     if (!isCloudSynced() || !id) return;
+    lastChatsEtag = "";
     fetch(`/api/v1/user/ai-chats/${encodeURIComponent(id)}`, {
       method: "DELETE",
       credentials: "same-origin",
@@ -489,9 +517,20 @@
   async function syncChatsFromServer(isPoll = false) {
     if (!isCloudSynced()) return;
     try {
-      const r = await fetch("/api/v1/user/ai-chats", { credentials: "same-origin" });
+      const headers = {};
+      if (lastChatsEtag) headers["If-None-Match"] = lastChatsEtag;
+      const r = await fetch("/api/v1/user/ai-chats", { credentials: "same-origin", headers });
+      if (r.status === 304) {
+        schedulePendingPoll();
+        return;
+      }
       if (!r.ok) return;
+      const etag = r.headers.get("ETag");
+      if (etag) lastChatsEtag = etag;
       const d = await r.json();
+      if (typeof d.serverTimeMs === "number" && d.serverTimeMs > 0) {
+        serverTimeOffsetMs = d.serverTimeMs - Date.now();
+      }
       const serverChats = Array.isArray(d.chats) ? d.chats : [];
       const byId = new Map();
       for (const sc of serverChats) {
@@ -499,7 +538,7 @@
       }
       if (!isPoll) {
         // Upload any local-only chats that haven't expired yet.
-        const now = Date.now();
+        const now = serverNow();
         for (const lc of state.chats) {
           if (!lc || !lc.id || (lc.expiresAt && lc.expiresAt <= now)) continue;
           const sc = byId.get(lc.id);
@@ -525,6 +564,14 @@
       schedulePendingPoll();
     } catch {}
   }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible" || !state.open || !isCloudSynced()) return;
+    const now = Date.now();
+    if (now - lastAiVisSyncMs < 20000) return;
+    lastAiVisSyncMs = now;
+    syncChatsFromServer(true);
+  });
 
   /* ---------- API Helpers ---------- */
   async function fetchMe() {

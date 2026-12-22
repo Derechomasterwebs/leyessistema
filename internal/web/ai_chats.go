@@ -5,9 +5,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -35,8 +37,18 @@ type SyncedAIChat struct {
 	ExpiresAt       int64           `json:"expiresAt"`
 }
 
+var lastGlobalAIChatPurge int64 // unix seconds, throttled to every 15 min
+
 func (s *Server) purgeExpiredAIChats(ctx context.Context, nowMs int64) {
 	if s.db == nil {
+		return
+	}
+	nowSec := nowMs / 1000
+	last := atomic.LoadInt64(&lastGlobalAIChatPurge)
+	if nowSec-last < 900 {
+		return
+	}
+	if !atomic.CompareAndSwapInt64(&lastGlobalAIChatPurge, last, nowSec) {
 		return
 	}
 	_, _ = s.db.SQL().ExecContext(ctx, `DELETE FROM user_ai_chats WHERE expires_at <= ?`, nowMs)
@@ -50,6 +62,21 @@ func (s *Server) handleUserAIChatsGet(w http.ResponseWriter, r *http.Request) {
 	}
 	nowMs := time.Now().UnixMilli()
 	s.purgeExpiredAIChats(r.Context(), nowMs)
+
+	// Lightweight version fingerprint so unchanged polls return 304 without reading message blobs.
+	var cnt, maxUpd, maxExp, pendingSum int64
+	if err := s.db.SQL().QueryRowContext(r.Context(), `
+		SELECT COUNT(*), COALESCE(MAX(updated_at), 0), COALESCE(MAX(expires_at), 0), COALESCE(SUM(pending), 0)
+		FROM user_ai_chats
+		WHERE telegram_id = ? AND expires_at > ?
+	`, u.TelegramID, nowMs).Scan(&cnt, &maxUpd, &maxExp, &pendingSum); err == nil {
+		etag := fmt.Sprintf(`W/"%d-%d-%d-%d"`, cnt, maxUpd, maxExp, pendingSum)
+		w.Header().Set("ETag", etag)
+		if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm != "" && inm == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
 
 	rows, err := s.db.SQL().QueryContext(r.Context(), `
 		SELECT id, title, summary, summarized_count, messages_json, pending, pending_error, created_at, updated_at, expires_at
@@ -144,10 +171,11 @@ func (s *Server) handleUserAIChatPut(w http.ResponseWriter, r *http.Request) {
 		updatedAt = nowMs
 	}
 
-	// Never let PUT extend an existing chat beyond its server-stored expiry or beyond +30d.
-	var existingExp int64
+	// Never let PUT extend an existing chat beyond its server-stored expiry or beyond +30d,
+	// and never let a stale tab overwrite a newer server revision.
+	var existingExp, existingUpd int64
 	var existingPending int
-	err := s.db.SQL().QueryRowContext(r.Context(), `SELECT expires_at, pending FROM user_ai_chats WHERE telegram_id = ? AND id = ?`, u.TelegramID, chatID).Scan(&existingExp, &existingPending)
+	err := s.db.SQL().QueryRowContext(r.Context(), `SELECT expires_at, updated_at, pending FROM user_ai_chats WHERE telegram_id = ? AND id = ?`, u.TelegramID, chatID).Scan(&existingExp, &existingUpd, &existingPending)
 	expiresAt := body.ExpiresAt
 	if err == nil && existingExp > 0 {
 		expiresAt = existingExp
@@ -160,6 +188,10 @@ func (s *Server) handleUserAIChatPut(w http.ResponseWriter, r *http.Request) {
 	// Do not clobber a server-side generation in progress.
 	if err == nil && existingPending == 1 {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "El servidor está generando una respuesta para esta conversación."})
+		return
+	}
+	if err == nil && body.UpdatedAt > 0 && existingUpd > body.UpdatedAt {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "Existe una versión más reciente en el servidor.", "serverUpdatedAt": existingUpd})
 		return
 	}
 
