@@ -2,8 +2,13 @@ package ai
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/Derechomasterwebs/leyessistema/internal/config"
 )
 
 func TestSanitizeMessagesForGemini(t *testing.T) {
@@ -187,5 +192,94 @@ func TestSuggestChatTitleAndFollowUps(t *testing.T) {
 	fups := GenerateFollowUps("fast", []SourceRef{{Kind: "articulo", Label: "CP · Art. 138", URL: "/l/BOE-A-1995-25444/title1#art=138"}})
 	if len(fups) == 0 {
 		t.Errorf("expected follow-up chips")
+	}
+}
+
+func TestPoolFallbackExcludesDeprecatedLlama(t *testing.T) {
+	pool := NewPool(config.Config{
+		GroqAPIKey: "gsk_test",
+		GroqModel:  "openai/gpt-oss-120b",
+	})
+	provs := pool.Providers("fast", false)
+	for _, p := range provs {
+		if p.Model == "llama-3.3-70b-versatile" {
+			t.Fatalf("unexpected deprecated fallback model %q in pool", p.Model)
+		}
+	}
+	if len(provs) < 2 || provs[1].Model != "openai/gpt-oss-20b" {
+		t.Fatalf("expected openai/gpt-oss-20b fallback, got %+v", provs)
+	}
+}
+
+func TestCallStreamEmptyFallbackAndReasoningRetry(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		isStream, _ := body["stream"].(bool)
+		_, hasReasoning := body["reasoning_effort"]
+
+		if isStream && hasReasoning {
+			// Simulate Groq returning empty SSE stream (e.g. reasoning-only chunk).
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"reasoning\":\"pensando\"}}]}\n\ndata: [DONE]\n\n"))
+			return
+		}
+		if !isStream && hasReasoning {
+			// Simulate provider rejecting reasoning_effort with HTTP 400.
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"unsupported reasoning_effort"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"Respuesta recuperada"}}]}`))
+	}))
+	defer srv.Close()
+
+	pool := NewPool(config.Config{})
+	prov := Provider{Name: "TestGroq", URL: srv.URL, Key: "k", Model: "openai/gpt-oss-120b"}
+
+	var streamed strings.Builder
+	_, _, emitted, err := pool.callStreamSingleProvider(context.Background(), prov, []Message{{Role: "user", Content: "hola"}}, nil, "fast", func(s string) {
+		streamed.WriteString(s)
+	})
+	if err == nil || err.Error() != "empty stream" || emitted {
+		t.Fatalf("expected empty stream with emitted=false, got err=%v emitted=%v", err, emitted)
+	}
+
+	res, _, nsErr := pool.callSingleProvider(context.Background(), prov, []Message{{Role: "user", Content: "hola"}}, nil, "fast")
+	if nsErr != nil {
+		t.Fatalf("expected non-streaming retry without reasoning_effort to succeed, got %v", nsErr)
+	}
+	if got, _ := res.Choices[0].Message.Content.(string); got != "Respuesta recuperada" {
+		t.Fatalf("unexpected reply: %q", got)
+	}
+	if calls != 3 {
+		t.Fatalf("expected 3 HTTP calls (empty stream -> 400 reasoning -> 200 ok), got %d", calls)
+	}
+}
+
+func TestCallStreamJSONResponseTolerance(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"JSON directo"}}]}`))
+	}))
+	defer srv.Close()
+
+	pool := NewPool(config.Config{})
+	prov := Provider{Name: "TestJSON", URL: srv.URL, Key: "k", Model: "test-model"}
+	var got string
+	res, _, emitted, err := pool.callStreamSingleProvider(context.Background(), prov, []Message{{Role: "user", Content: "hola"}}, nil, "fast", func(s string) {
+		got += s
+	})
+	if err != nil {
+		t.Fatalf("expected JSON response to succeed, got %v", err)
+	}
+	if !emitted || got != "JSON directo" {
+		t.Fatalf("expected emitted=true and delta='JSON directo', got emitted=%v got=%q", emitted, got)
+	}
+	if c, _ := res.Choices[0].Message.Content.(string); c != "JSON directo" {
+		t.Fatalf("unexpected content: %q", c)
 	}
 }

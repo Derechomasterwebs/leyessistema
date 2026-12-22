@@ -118,13 +118,13 @@ func (p *Pool) Providers(mode string, hasImages bool) []Provider {
 			Model:    groqModel,
 			IsGemini: false,
 		})
-		// Fallback to a secondary Groq model if primary differs.
-		if groqModel != "qwen/qwen3-32b" && groqModel != "llama-3.3-70b-versatile" {
+		// Secondary Groq model fallback only if primary differs.
+		if !strings.EqualFold(groqModel, "openai/gpt-oss-20b") {
 			pool = append(pool, Provider{
 				Name:     "Groq-Fallback",
 				URL:      groqChatEndpoint,
 				Key:      groqKey,
-				Model:    "llama-3.3-70b-versatile",
+				Model:    "openai/gpt-oss-20b",
 				IsGemini: false,
 			})
 		}
@@ -144,44 +144,43 @@ func (p *Pool) Providers(mode string, hasImages bool) []Provider {
 	return pool
 }
 
-// Call executes /chat/completions across the provider pool with rate-limit fallback
-// and thought_signature sanitization when switching between Groq and Gemini.
-func (p *Pool) Call(ctx context.Context, messages []Message, tools []ToolDef, mode string, hasImages bool) (ChatResponse, error) {
-	pool := p.Providers(mode, hasImages)
-	if len(pool) == 0 {
-		return ChatResponse{}, fmt.Errorf("no hay claves de API (Groq o Gemini) configuradas en /admin")
+func buildPayload(prov Provider, safeMsgs []Message, tools []ToolDef, mode string, stream bool, includeReasoning bool) map[string]any {
+	payload := map[string]any{
+		"model":       prov.Model,
+		"messages":    safeMsgs,
+		"temperature": 0.1,
 	}
+	if stream {
+		payload["stream"] = true
+	}
+	if len(tools) > 0 {
+		payload["tools"] = tools
+		payload["tool_choice"] = "auto"
+	}
+	if includeReasoning && !prov.IsGemini && strings.Contains(strings.ToLower(prov.Model), "gpt-oss") {
+		if mode == "deep" || mode == "redactor" {
+			payload["reasoning_effort"] = "medium"
+		} else {
+			payload["reasoning_effort"] = "low"
+		}
+	}
+	return payload
+}
 
-	var errs []string
-	for _, prov := range pool {
-		safeMsgs := sanitizeMessagesForProvider(messages, prov.IsGemini)
-		payload := map[string]any{
-			"model":       prov.Model,
-			"messages":    safeMsgs,
-			"temperature": 0.1,
-		}
-		if len(tools) > 0 {
-			payload["tools"] = tools
-			payload["tool_choice"] = "auto"
-		}
-		if !prov.IsGemini && strings.Contains(strings.ToLower(prov.Model), "gpt-oss") {
-			if mode == "deep" || mode == "redactor" {
-				payload["reasoning_effort"] = "medium"
-			} else {
-				payload["reasoning_effort"] = "low"
-			}
-		}
+func (p *Pool) callSingleProvider(ctx context.Context, prov Provider, messages []Message, tools []ToolDef, mode string) (ChatResponse, int, error) {
+	safeMsgs := sanitizeMessagesForProvider(messages, prov.IsGemini)
+	includeReasoning := true
 
+	for attempt := 0; attempt < 2; attempt++ {
+		payload := buildPayload(prov, safeMsgs, tools, mode, false, includeReasoning)
 		bodyBytes, err := json.Marshal(payload)
 		if err != nil {
-			errs = append(errs, prov.Name+": marshal error")
-			continue
+			return ChatResponse{}, 0, fmt.Errorf("marshal error")
 		}
 
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, prov.URL, bytes.NewReader(bodyBytes))
 		if err != nil {
-			errs = append(errs, prov.Name+": request error")
-			continue
+			return ChatResponse{}, 0, fmt.Errorf("request error")
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+prov.Key)
@@ -190,90 +189,62 @@ func (p *Pool) Call(ctx context.Context, messages []Message, tools []ToolDef, mo
 		resp, err := p.client.Do(req)
 		if err != nil {
 			if ctx.Err() != nil {
-				return ChatResponse{}, ctx.Err()
+				return ChatResponse{}, 0, ctx.Err()
 			}
-			errs = append(errs, fmt.Sprintf("%s: %v", prov.Name, err))
-			continue
+			return ChatResponse{}, 0, err
 		}
 		respBody, readErr := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
 		if readErr != nil {
-			errs = append(errs, fmt.Sprintf("%s: read error", prov.Name))
+			return ChatResponse{}, resp.StatusCode, fmt.Errorf("read error")
+		}
+
+		// Retry once without reasoning_effort if model rejects that parameter.
+		if resp.StatusCode == http.StatusBadRequest && includeReasoning && strings.Contains(strings.ToLower(string(respBody)), "reasoning_effort") {
+			includeReasoning = false
 			continue
 		}
 
 		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusRequestEntityTooLarge {
-			errs = append(errs, fmt.Sprintf("%s HTTP %d", prov.Name, resp.StatusCode))
-			continue
+			return ChatResponse{}, resp.StatusCode, fmt.Errorf("HTTP %d", resp.StatusCode)
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			snippet := string(respBody)
+			snippet := strings.TrimSpace(string(respBody))
 			if len(snippet) > 180 {
 				snippet = snippet[:180]
 			}
-			errs = append(errs, fmt.Sprintf("%s HTTP %d: %s", prov.Name, resp.StatusCode, snippet))
-			continue
+			return ChatResponse{}, resp.StatusCode, fmt.Errorf("HTTP %d: %s", resp.StatusCode, snippet)
 		}
 
 		var parsed ChatResponse
 		if err := json.Unmarshal(respBody, &parsed); err != nil {
-			errs = append(errs, fmt.Sprintf("%s: invalid JSON", prov.Name))
-			continue
+			return ChatResponse{}, resp.StatusCode, fmt.Errorf("invalid JSON")
 		}
 		if len(parsed.Choices) == 0 {
-			errs = append(errs, fmt.Sprintf("%s: empty choices", prov.Name))
-			continue
+			return ChatResponse{}, resp.StatusCode, fmt.Errorf("empty choices")
 		}
 		parsed.ProviderUsed = prov.Name
 		parsed.ModelUsed = prov.Model
-		return parsed, nil
+		return parsed, resp.StatusCode, nil
 	}
 
-	return ChatResponse{}, fmt.Errorf("proveedores IA temporalmente no disponibles (%s)", strings.Join(errs, "; "))
+	return ChatResponse{}, 0, fmt.Errorf("request failed after retry")
 }
 
-// CallStream executes a streaming /chat/completions call, invoking onDelta for each text chunk.
-// If a provider returns an HTTP error before emitting any text, it falls back to the next provider.
-func (p *Pool) CallStream(ctx context.Context, messages []Message, tools []ToolDef, mode string, hasImages bool, onDelta func(string)) (ChatResponse, error) {
-	if onDelta == nil {
-		return p.Call(ctx, messages, tools, mode, hasImages)
-	}
-	pool := p.Providers(mode, hasImages)
-	if len(pool) == 0 {
-		return ChatResponse{}, fmt.Errorf("no hay claves de API (Groq o Gemini) configuradas en /admin")
-	}
+func (p *Pool) callStreamSingleProvider(ctx context.Context, prov Provider, messages []Message, tools []ToolDef, mode string, onDelta func(string)) (ChatResponse, int, bool, error) {
+	safeMsgs := sanitizeMessagesForProvider(messages, prov.IsGemini)
+	includeReasoning := true
 
-	var errs []string
-	for _, prov := range pool {
-		safeMsgs := sanitizeMessagesForProvider(messages, prov.IsGemini)
-		payload := map[string]any{
-			"model":       prov.Model,
-			"messages":    safeMsgs,
-			"temperature": 0.1,
-			"stream":      true,
-		}
-		if len(tools) > 0 {
-			payload["tools"] = tools
-			payload["tool_choice"] = "auto"
-		}
-		if !prov.IsGemini && strings.Contains(strings.ToLower(prov.Model), "gpt-oss") {
-			if mode == "deep" || mode == "redactor" {
-				payload["reasoning_effort"] = "medium"
-			} else {
-				payload["reasoning_effort"] = "low"
-			}
-		}
-
+	for attempt := 0; attempt < 2; attempt++ {
+		payload := buildPayload(prov, safeMsgs, tools, mode, true, includeReasoning)
 		bodyBytes, err := json.Marshal(payload)
 		if err != nil {
-			errs = append(errs, prov.Name+": marshal error")
-			continue
+			return ChatResponse{}, 0, false, fmt.Errorf("marshal error")
 		}
 
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, prov.URL, bytes.NewReader(bodyBytes))
 		if err != nil {
-			errs = append(errs, prov.Name+": request error")
-			continue
+			return ChatResponse{}, 0, false, fmt.Errorf("request error")
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "text/event-stream")
@@ -283,27 +254,56 @@ func (p *Pool) CallStream(ctx context.Context, messages []Message, tools []ToolD
 		resp, err := p.client.Do(req)
 		if err != nil {
 			if ctx.Err() != nil {
-				return ChatResponse{}, ctx.Err()
+				return ChatResponse{}, 0, false, ctx.Err()
 			}
-			errs = append(errs, fmt.Sprintf("%s: %v", prov.Name, err))
-			continue
+			return ChatResponse{}, 0, false, err
+		}
+
+		if resp.StatusCode == http.StatusBadRequest && includeReasoning {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 400))
+			_ = resp.Body.Close()
+			if strings.Contains(strings.ToLower(string(body)), "reasoning_effort") {
+				includeReasoning = false
+				continue
+			}
+			return ChatResponse{}, resp.StatusCode, false, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 		}
 		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusRequestEntityTooLarge {
 			_ = resp.Body.Close()
-			errs = append(errs, fmt.Sprintf("%s HTTP %d", prov.Name, resp.StatusCode))
-			continue
+			return ChatResponse{}, resp.StatusCode, false, fmt.Errorf("HTTP %d", resp.StatusCode)
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 400))
 			_ = resp.Body.Close()
-			errs = append(errs, fmt.Sprintf("%s HTTP %d: %s", prov.Name, resp.StatusCode, strings.TrimSpace(string(body))))
-			continue
+			return ChatResponse{}, resp.StatusCode, false, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		}
+
+		// Some OpenAI-compatible endpoints ignore stream:true and return plain JSON.
+		ct := strings.ToLower(resp.Header.Get("Content-Type"))
+		if strings.Contains(ct, "application/json") {
+			rawBody, readErr := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if readErr != nil {
+				return ChatResponse{}, resp.StatusCode, false, fmt.Errorf("read error")
+			}
+			var parsed ChatResponse
+			if err := json.Unmarshal(rawBody, &parsed); err != nil || len(parsed.Choices) == 0 {
+				return ChatResponse{}, resp.StatusCode, false, fmt.Errorf("empty/invalid JSON response")
+			}
+			parsed.ProviderUsed = prov.Name
+			parsed.ModelUsed = prov.Model
+			if s, ok := parsed.Choices[0].Message.Content.(string); ok && s != "" && len(parsed.Choices[0].Message.ToolCalls) == 0 {
+				onDelta(s)
+				return parsed, resp.StatusCode, true, nil
+			}
+			return parsed, resp.StatusCode, false, nil
 		}
 
 		var contentBuf strings.Builder
 		toolByIdx := map[int]*ToolCall{}
 		var toolOrder []int
 		emittedAny := false
+		streamErrMsg := ""
 
 		scanner := bufio.NewScanner(resp.Body)
 		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
@@ -317,6 +317,9 @@ func (p *Pool) CallStream(ctx context.Context, messages []Message, tools []ToolD
 				break
 			}
 			var chunk struct {
+				Error *struct {
+					Message string `json:"message"`
+				} `json:"error,omitempty"`
 				Choices []struct {
 					Delta struct {
 						Content   string `json:"content"`
@@ -331,9 +334,17 @@ func (p *Pool) CallStream(ctx context.Context, messages []Message, tools []ToolD
 							ExtraContent json.RawMessage `json:"extra_content,omitempty"`
 						} `json:"tool_calls"`
 					} `json:"delta"`
+					Message *Message `json:"message,omitempty"`
 				} `json:"choices"`
 			}
-			if json.Unmarshal([]byte(raw), &chunk) != nil || len(chunk.Choices) == 0 {
+			if json.Unmarshal([]byte(raw), &chunk) != nil {
+				continue
+			}
+			if chunk.Error != nil && strings.TrimSpace(chunk.Error.Message) != "" {
+				streamErrMsg = strings.TrimSpace(chunk.Error.Message)
+				continue
+			}
+			if len(chunk.Choices) == 0 {
 				continue
 			}
 			delta := chunk.Choices[0].Delta
@@ -341,6 +352,17 @@ func (p *Pool) CallStream(ctx context.Context, messages []Message, tools []ToolD
 				emittedAny = true
 				contentBuf.WriteString(delta.Content)
 				onDelta(delta.Content)
+			} else if chunk.Choices[0].Message != nil {
+				if s, ok := chunk.Choices[0].Message.Content.(string); ok && s != "" {
+					emittedAny = true
+					contentBuf.WriteString(s)
+					onDelta(s)
+				}
+				for idx, tc := range chunk.Choices[0].Message.ToolCalls {
+					tcCopy := tc
+					toolByIdx[idx] = &tcCopy
+					toolOrder = append(toolOrder, idx)
+				}
 			}
 			for _, tc := range delta.ToolCalls {
 				cur, ok := toolByIdx[tc.Index]
@@ -368,10 +390,6 @@ func (p *Pool) CallStream(ctx context.Context, messages []Message, tools []ToolD
 		}
 		scanErr := scanner.Err()
 		_ = resp.Body.Close()
-		if scanErr != nil && !emittedAny && len(toolOrder) == 0 {
-			errs = append(errs, fmt.Sprintf("%s stream: %v", prov.Name, scanErr))
-			continue
-		}
 
 		msg := Message{Role: "assistant", Content: contentBuf.String()}
 		for _, idx := range toolOrder {
@@ -381,11 +399,13 @@ func (p *Pool) CallStream(ctx context.Context, messages []Message, tools []ToolD
 			}
 		}
 		if contentBuf.Len() == 0 && len(msg.ToolCalls) == 0 {
-			if emittedAny {
-				break
+			if scanErr != nil {
+				return ChatResponse{}, resp.StatusCode, emittedAny, fmt.Errorf("stream: %v", scanErr)
 			}
-			errs = append(errs, fmt.Sprintf("%s: empty stream", prov.Name))
-			continue
+			if streamErrMsg != "" {
+				return ChatResponse{}, resp.StatusCode, emittedAny, fmt.Errorf("stream error: %s", streamErrMsg)
+			}
+			return ChatResponse{}, resp.StatusCode, emittedAny, fmt.Errorf("empty stream")
 		}
 
 		var out ChatResponse
@@ -394,7 +414,116 @@ func (p *Pool) CallStream(ctx context.Context, messages []Message, tools []ToolD
 		}{Message: msg})
 		out.ProviderUsed = prov.Name
 		out.ModelUsed = prov.Model
-		return out, nil
+		return out, resp.StatusCode, emittedAny, nil
+	}
+
+	return ChatResponse{}, 0, false, fmt.Errorf("stream failed after retry")
+}
+
+// Call executes /chat/completions across the provider pool with rate-limit fallback,
+// reasoning_effort retry, and thought_signature sanitization.
+func (p *Pool) Call(ctx context.Context, messages []Message, tools []ToolDef, mode string, hasImages bool) (ChatResponse, error) {
+	pool := p.Providers(mode, hasImages)
+	if len(pool) == 0 {
+		return ChatResponse{}, fmt.Errorf("no hay claves de API (Groq o Gemini) configuradas en /admin")
+	}
+
+	var errs []string
+	var transientRetry []Provider
+	for _, prov := range pool {
+		res, status, err := p.callSingleProvider(ctx, prov, messages, tools, mode)
+		if err == nil {
+			return res, nil
+		}
+		if ctx.Err() != nil {
+			return ChatResponse{}, ctx.Err()
+		}
+		errs = append(errs, fmt.Sprintf("%s: %v", prov.Name, err))
+		if status == http.StatusServiceUnavailable || status == http.StatusTooManyRequests {
+			transientRetry = append(transientRetry, prov)
+		}
+	}
+
+	// One short retry on the first transient (429/503) provider if available.
+	if len(transientRetry) > 0 && ctx.Err() == nil {
+		select {
+		case <-time.After(750 * time.Millisecond):
+			if res, _, err := p.callSingleProvider(ctx, transientRetry[0], messages, tools, mode); err == nil {
+				return res, nil
+			}
+		case <-ctx.Done():
+			return ChatResponse{}, ctx.Err()
+		}
+	}
+
+	return ChatResponse{}, fmt.Errorf("proveedores IA temporalmente no disponibles (%s)", strings.Join(errs, "; "))
+}
+
+// CallStream executes a streaming /chat/completions call, invoking onDelta for each text chunk.
+// If a provider returns an empty SSE stream (e.g. reasoning-only or tool-stream quirk), it
+// automatically retries that SAME provider in non-streaming mode before falling back.
+func (p *Pool) CallStream(ctx context.Context, messages []Message, tools []ToolDef, mode string, hasImages bool, onDelta func(string)) (ChatResponse, error) {
+	if onDelta == nil {
+		return p.Call(ctx, messages, tools, mode, hasImages)
+	}
+	pool := p.Providers(mode, hasImages)
+	if len(pool) == 0 {
+		return ChatResponse{}, fmt.Errorf("no hay claves de API (Groq o Gemini) configuradas en /admin")
+	}
+
+	var errs []string
+	var transientRetry []Provider
+	for _, prov := range pool {
+		res, status, emitted, err := p.callStreamSingleProvider(ctx, prov, messages, tools, mode, onDelta)
+		if err == nil {
+			return res, nil
+		}
+		if ctx.Err() != nil {
+			return ChatResponse{}, ctx.Err()
+		}
+		// Never duplicate partial text if we already emitted tokens.
+		if emitted {
+			return ChatResponse{}, fmt.Errorf("%s: %v", prov.Name, err)
+		}
+
+		// Automatic non-streaming fallback on the SAME provider when stream returns empty or invalid.
+		if err.Error() == "empty stream" || strings.HasPrefix(err.Error(), "stream:") {
+			nsRes, nsStatus, nsErr := p.callSingleProvider(ctx, prov, messages, tools, mode)
+			if nsErr == nil {
+				if s, ok := nsRes.Choices[0].Message.Content.(string); ok && s != "" && len(nsRes.Choices[0].Message.ToolCalls) == 0 {
+					onDelta(s)
+				}
+				return nsRes, nil
+			}
+			if ctx.Err() != nil {
+				return ChatResponse{}, ctx.Err()
+			}
+			errs = append(errs, fmt.Sprintf("%s: %v (fallback no-stream: %v)", prov.Name, err, nsErr))
+			if nsStatus == http.StatusServiceUnavailable || nsStatus == http.StatusTooManyRequests {
+				transientRetry = append(transientRetry, prov)
+			}
+			continue
+		}
+
+		errs = append(errs, fmt.Sprintf("%s: %v", prov.Name, err))
+		if status == http.StatusServiceUnavailable || status == http.StatusTooManyRequests {
+			transientRetry = append(transientRetry, prov)
+		}
+	}
+
+	// One short non-streaming retry on the first transient (429/503) provider.
+	if len(transientRetry) > 0 && ctx.Err() == nil {
+		select {
+		case <-time.After(750 * time.Millisecond):
+			if nsRes, _, nsErr := p.callSingleProvider(ctx, transientRetry[0], messages, tools, mode); nsErr == nil {
+				if s, ok := nsRes.Choices[0].Message.Content.(string); ok && s != "" && len(nsRes.Choices[0].Message.ToolCalls) == 0 {
+					onDelta(s)
+				}
+				return nsRes, nil
+			}
+		case <-ctx.Done():
+			return ChatResponse{}, ctx.Err()
+		}
 	}
 
 	return ChatResponse{}, fmt.Errorf("proveedores IA temporalmente no disponibles (%s)", strings.Join(errs, "; "))
