@@ -85,26 +85,32 @@
   }
 
   function mountPwaBadge() {
-    if (!isStandalone || document.getElementById("lex-pwa-badge")) return;
-    const badge = document.createElement("button");
-    badge.id = "lex-pwa-badge";
-    badge.type = "button";
-    Object.assign(badge.style, {
-      position: "fixed", bottom: "12px", right: "12px", zIndex: "9985",
-      fontSize: "0.72rem", padding: "5px 10px", borderRadius: "999px",
-      border: "1px solid var(--border, #cbd5e1)", background: "var(--surface, #fff)",
-      color: "var(--text-muted, #475569)", cursor: "pointer",
-      boxShadow: "0 2px 8px rgba(0,0,0,0.12)",
-    });
+    if (!isStandalone) return;
+    const dockBtn = document.getElementById("lex-pwa-badge");
+    if (!dockBtn || dockBtn.dataset.pwaBound === "1") return;
+    dockBtn.dataset.pwaBound = "1";
+    dockBtn.hidden = false;
+
+    const iconSvg = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a5 5 0 0 1-1.2-9.85A6 6 0 0 1 19.5 11a4 4 0 0 1-2 8z"/></svg>`;
     const update = () => {
-      badge.textContent = `${navigator.onLine ? "● Online" : "○ Offline"} · ${getFavorites().length} fav.`;
+      const online = navigator.onLine;
+      const favCount = getFavorites().length;
+      dockBtn.classList.toggle("is-offline", !online);
+      dockBtn.innerHTML = `${iconSvg}<span class="lex-pwa-dot" aria-hidden="true"></span>${favCount > 0 ? `<span class="lex-bar-badge">${favCount}</span>` : ""}`;
+      const label = `${online ? "Online" : "Sin conexión"} · ${favCount} fav. offline (pulsar para sincronizar)`;
+      dockBtn.title = label;
+      dockBtn.setAttribute("aria-label", label);
     };
     update();
-    badge.onclick = () => syncNow();
+    dockBtn.onclick = () => {
+      dockBtn.classList.add("is-syncing");
+      Promise.resolve(syncNow()).finally(() => {
+        setTimeout(() => dockBtn.classList.remove("is-syncing"), 450);
+      });
+    };
     window.addEventListener("online", () => { update(); syncNow(); });
     window.addEventListener("offline", update);
     window.addEventListener("lex-favorites-changed", update);
-    document.body.appendChild(badge);
   }
 
   function registerSW() {
@@ -263,6 +269,7 @@
   }
 
   function reinitPWA() {
+    mountPwaBadge();
     hydrateFavoritesHome();
     initPushLawButton();
   }

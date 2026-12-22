@@ -975,53 +975,68 @@ mark { background: var(--highlight); color: inherit; padding: 0 2px; border-radi
     min-height: var(--topbar-h);
     flex-wrap: wrap;
     padding: 8px 10px;
-    gap: 8px;
+    gap: 6px 8px;
   }
   .topbar-left {
     order: 1;
     gap: 6px;
+    flex: 0 0 auto;
   }
   .topbar-right {
-    order: 2;
-    margin-left: auto;
-    gap: 6px;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-  }
-  .topbar-center {
     order: 3;
     flex: 1 1 100%;
+    margin-left: 0;
+    gap: 6px;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding-bottom: 1px;
+  }
+  .topbar-right::-webkit-scrollbar { display: none; }
+  .topbar-right > * {
+    flex: 0 0 auto;
+  }
+  .topbar-center {
+    order: 2;
+    flex: 1 1 0;
+    min-width: 0;
     max-width: none;
-    width: 100%;
   }
   #global-search {
     font-size: 16px;
-    padding: 9px 12px;
+    padding: 7px 11px;
   }
   .kbd-hint {
     display: none;
   }
   .date-input {
-    font-size: 14px;
-    max-width: 132px;
-    padding: 5px 6px;
+    font-size: 13px;
+    min-height: 34px;
+    max-width: 140px;
+    padding: 4px 6px;
   }
   .nav-pill {
-    padding: 5px 9px;
-    font-size: 0.8rem;
+    padding: 5px 10px;
+    font-size: 0.79rem;
+    white-space: nowrap;
   }
   .icon-btn {
     padding: 5px 9px;
   }
-  #sidebar {
+  #sidebar, #drawer {
     position: fixed;
     top: 0;
-    left: 0;
     height: 100dvh;
-    width: min(86vw, 320px);
+    width: min(88vw, 340px);
     z-index: 80;
+    padding-top: calc(14px + env(safe-area-inset-top, 0px));
+    padding-bottom: calc(20px + env(safe-area-inset-bottom, 0px));
     box-shadow: 0 0 32px rgba(0, 0, 0, 0.28);
   }
+  #sidebar { left: 0; }
+  #drawer { right: 0; left: auto; }
   #ui-backdrop.active {
     position: fixed;
     inset: 0;
@@ -1036,12 +1051,12 @@ mark { background: var(--highlight); color: inherit; padding: 0 2px; border-radi
     font-size: 16px;
   }
   .install-toast {
-    bottom: calc(14px + env(safe-area-inset-bottom, 0px));
-    width: calc(100vw - 24px);
+    bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+    width: calc(100vw - 20px);
     justify-content: space-between;
   }
   #ccaa-select {
-    max-width: 140px;
+    max-width: 145px;
   }
 }
 
