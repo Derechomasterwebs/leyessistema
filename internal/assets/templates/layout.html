@@ -11,6 +11,18 @@
   <link rel="alternate" type="text/plain" title="LLM Agent Guide" href="/llms.txt">
   <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="apple-touch-icon" href="/static/icons/ios/180.png">
+  <script>
+    (function(){try{
+      var t=localStorage.getItem("lex_theme");
+      if(t)document.documentElement.dataset.theme=t;
+      if(!location.pathname.startsWith("/admin")){
+        document.documentElement.classList.add("lex-pre-rail");
+        if(localStorage.getItem("lex_rail_collapsed_v1")==="1"){
+          document.documentElement.classList.add("lex-pre-rail-collapsed");
+        }
+      }
+    }catch(e){}})();
+  </script>
   <link rel="stylesheet" href="/static/css/styles.css?v={{.Version}}">
   <link rel="stylesheet" href="/static/css/ai.css?v={{.Version}}">
   <link rel="stylesheet" href="/static/css/workspace.css?v={{.Version}}">

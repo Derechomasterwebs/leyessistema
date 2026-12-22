@@ -239,6 +239,6 @@
     hydratePersonalizedHome();
   }
 
-  window.LEX_PERSONALIZER = { recordInteraction, exportProfile, startTour };
+  window.LEX_PERSONALIZER = { recordInteraction, exportProfile, startTour, reinit: mountFooterControls };
   document.addEventListener("DOMContentLoaded", mountFooterControls);
 })();

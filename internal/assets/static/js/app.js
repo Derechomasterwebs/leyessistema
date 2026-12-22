@@ -42,6 +42,17 @@
       .replace(/"/g, "&quot;");
   }
 
+  function softNavigate(urlStr, opts) {
+    try {
+      const u = new URL(urlStr, window.location.origin);
+      if (u.origin === window.location.origin && window.LEX_WORKSPACE && typeof window.LEX_WORKSPACE.navigate === "function") {
+        window.LEX_WORKSPACE.navigate(u.pathname + u.search + u.hash, { push: true, ...(opts || {}) });
+        return;
+      }
+    } catch {}
+    window.location.href = urlStr;
+  }
+
   function updateURLDateParam(dateVal) {
     const url = new URL(window.location.href);
     if (dateVal) {
@@ -51,10 +62,10 @@
       url.searchParams.delete("fecha");
       sessionStorage.removeItem("lex_case_date");
     }
-    window.location.href = url.toString();
+    softNavigate(url.toString(), { noCache: true });
   }
 
-  function focusHashArticle() {
+  function focusHashArticle(instant) {
     const hash = window.location.hash.replace(/^#/, "");
     if (!hash) return;
     const params = new URLSearchParams(hash);
@@ -65,7 +76,7 @@
     const el = document.getElementById(slug);
     if (el) {
       el.classList.add("focused");
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
+      el.scrollIntoView({ behavior: instant ? "instant" : "smooth", block: "start" });
     }
   }
 
@@ -268,7 +279,7 @@
         if (url.pathname.startsWith("/l/")) {
           url.pathname = "/";
         }
-        window.location.href = url.toString();
+        softNavigate(url.toString(), { noCache: true });
       });
     }
     if (ccaaSelect) {
@@ -287,7 +298,7 @@
         if (url.pathname.startsWith("/l/")) {
           url.pathname = "/";
         }
-        window.location.href = url.toString();
+        softNavigate(url.toString(), { noCache: true });
       });
     }
 
@@ -307,9 +318,19 @@
     };
     if (globalSearchForm && globalSearchInput) {
       globalSearchForm.style.position = "relative";
-      globalSearchForm.addEventListener("submit", () => {
+      globalSearchForm.addEventListener("submit", (ev) => {
         saveSearchHistory(globalSearchInput.value);
         globalSearchForm.querySelectorAll("input.lex-hidden-filter").forEach((el) => el.remove());
+        const q = (globalSearchInput.value || "").trim();
+        const params = new URLSearchParams();
+        if (q) params.set("q", q);
+        getScopeParams().forEach((val, key) => params.set(key, val));
+        if (window.LEX_WORKSPACE && typeof window.LEX_WORKSPACE.navigate === "function") {
+          ev.preventDefault();
+          closeDD();
+          softNavigate("/buscar" + (params.toString() ? "?" + params.toString() : ""), { noCache: true });
+          return;
+        }
         getScopeParams().forEach((val, key) => {
           const h = document.createElement("input");
           h.type = "hidden";
@@ -400,7 +421,7 @@
         else if (ev.key === "ArrowUp") { ev.preventDefault(); setActive(activeIdx - 1); }
         else if (ev.key === "Enter" && activeIdx >= 0) {
           const items = getItems();
-          if (items[activeIdx]) { ev.preventDefault(); window.location.href = items[activeIdx].href; }
+          if (items[activeIdx]) { ev.preventDefault(); closeDD(); softNavigate(items[activeIdx].href); }
         }
       });
 
@@ -498,7 +519,7 @@
 
   }
 
-  function initPageDOM() {
+  function initPageDOM(opts) {
     // Render recent searches chips if slot exists
     const recentSlot = document.getElementById("recent-searches-slot");
     if (recentSlot) {
@@ -649,10 +670,10 @@
       }
     }
 
-    focusHashArticle();
+    focusHashArticle(Boolean(opts && opts.softNav));
     if (!window.__lexHashBound) {
       window.__lexHashBound = true;
-      window.addEventListener("hashchange", focusHashArticle);
+      window.addEventListener("hashchange", () => focusHashArticle(false));
     }
   }
 
