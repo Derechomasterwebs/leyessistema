@@ -207,6 +207,24 @@ func (s *Server) handleAIContext(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, bundle)
 }
 
+func (s *Server) handleAIPreload(w http.ResponseWriter, r *http.Request) {
+	if s.ai == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "Servicio IA no inicializado."})
+		return
+	}
+	var payload struct {
+		Context  *ai.PageContext `json:"context"`
+		Question string          `json:"question"`
+		Limit    int             `json:"limit"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512<<10)).Decode(&payload); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "JSON inválido."})
+		return
+	}
+	bundle := s.ai.PreloadForQuery(r.Context(), payload.Context, payload.Question, payload.Limit)
+	writeJSON(w, http.StatusOK, bundle)
+}
+
 func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 	if !s.isSameOrigin(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "Origen no autorizado."})
@@ -286,10 +304,13 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 
 	if persistChat {
 		assistantMsg := map[string]any{
-			"role":    "assistant",
-			"content": res.Reply,
-			"traces":  res.Traces,
-			"sources": res.Sources,
+			"role":                "assistant",
+			"content":             res.Reply,
+			"traces":              res.Traces,
+			"sources":             res.Sources,
+			"verifiedCitations":   res.VerifiedCitations,
+			"unverifiedCitations": res.UnverifiedCitations,
+			"followUps":           res.FollowUps,
 		}
 		newCount := reqWrap.SummarizedCount
 		if res.Summarized && res.Summary != "" {
@@ -304,14 +325,176 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"reply":      res.Reply,
-		"traces":     res.Traces,
-		"sources":    res.Sources,
-		"provider":   res.Provider,
-		"model":      res.Model,
-		"summary":    res.Summary,
-		"summarized": res.Summarized,
-		"keptRecent": res.KeptRecent,
+		"reply":               res.Reply,
+		"traces":              res.Traces,
+		"sources":             res.Sources,
+		"provider":            res.Provider,
+		"model":               res.Model,
+		"summary":             res.Summary,
+		"summarized":          res.Summarized,
+		"keptRecent":          res.KeptRecent,
+		"verifiedCitations":   res.VerifiedCitations,
+		"unverifiedCitations": res.UnverifiedCitations,
+		"followUps":           res.FollowUps,
+		"suggestedTitle":      res.SuggestedTitle,
+		"quota": map[string]int{
+			"used":  used,
+			"limit": limit,
+		},
+	})
+}
+
+func (s *Server) handleAIChatStream(w http.ResponseWriter, r *http.Request) {
+	if !s.isSameOrigin(r) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "Origen no autorizado."})
+		return
+	}
+	if s.guard != nil {
+		if ok, reason := s.guard.AllowHeavyTask(); !ok {
+			w.Header().Set("Retry-After", "60")
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": reason})
+			return
+		}
+	}
+	if s.ai == nil || !s.ai.HasAnyKey() {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "El servidor no tiene claves IA (Groq/Gemini) configuradas en /admin. Puedes usar el modo 'Mi API (BYOK)'."})
+		return
+	}
+	u, ok := s.currentAIUser(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "Inicia sesión con Telegram (o usa tu propia API en local) para chatear."})
+		return
+	}
+	if u.Status != "approved" {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "Tu acceso aún no está aprobado (estado: " + u.Status + ")."})
+		return
+	}
+
+	var reqWrap struct {
+		ai.ChatRequest
+		ChatID          string `json:"chatId"`
+		ChatTitle       string `json:"chatTitle"`
+		SummarizedCount int    `json:"summarizedCount"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 12<<20)).Decode(&reqWrap); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Solicitud inválida o demasiado grande."})
+		return
+	}
+	req := reqWrap.ChatRequest
+	chatID := strings.TrimSpace(reqWrap.ChatID)
+	persistChat := chatID != "" && rxAIChatID.MatchString(chatID)
+
+	used, limit, qErr := s.tg.CheckAndConsumeQuota(r.Context(), u)
+	if qErr != nil {
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": qErr.Error()})
+		return
+	}
+
+	if persistChat {
+		histMaps := make([]map[string]any, 0, len(req.History))
+		for _, m := range req.History {
+			histMaps = append(histMaps, map[string]any{"role": m.Role, "content": m.Content})
+		}
+		attMeta := make([]map[string]string, 0, len(req.Attachments))
+		for _, a := range req.Attachments {
+			attMeta = append(attMeta, map[string]string{"name": a.Name, "kind": a.Kind})
+		}
+		userMsg := map[string]any{"role": "user", "content": req.Message}
+		if len(attMeta) > 0 {
+			userMsg["attachments"] = attMeta
+		}
+		s.persistAIChatPending(r.Context(), u.TelegramID, chatID, reqWrap.ChatTitle, req.Summary, reqWrap.SummarizedCount, histMaps, userMsg)
+	}
+
+	flusher, canFlush := w.(http.Flusher)
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store, no-transform")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	if canFlush {
+		flusher.Flush()
+	}
+
+	clientGone := false
+	writeSSE := func(payload map[string]any) {
+		if clientGone {
+			return
+		}
+		b, err := json.Marshal(payload)
+		if err != nil {
+			return
+		}
+		if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil {
+			clientGone = true
+			return
+		}
+		if canFlush {
+			flusher.Flush()
+		}
+	}
+
+	aiCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*time.Minute)
+	defer cancel()
+
+	res, err := s.ai.ChatStream(aiCtx, req, func(ev ai.StreamEvent) {
+		if ev.Type == "done" {
+			return // emit enriched done below
+		}
+		msg := map[string]any{"type": ev.Type}
+		if ev.Text != "" {
+			msg["text"] = ev.Text
+		}
+		if len(ev.Sources) > 0 {
+			msg["sources"] = ev.Sources
+		}
+		writeSSE(msg)
+	})
+	if err != nil {
+		if persistChat {
+			saveCtx, saveCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			s.persistAIChatError(saveCtx, u.TelegramID, chatID, err.Error())
+			saveCancel()
+		}
+		writeSSE(map[string]any{"type": "error", "text": err.Error()})
+		return
+	}
+
+	if persistChat {
+		assistantMsg := map[string]any{
+			"role":                "assistant",
+			"content":             res.Reply,
+			"traces":              res.Traces,
+			"sources":             res.Sources,
+			"verifiedCitations":   res.VerifiedCitations,
+			"unverifiedCitations": res.UnverifiedCitations,
+			"followUps":           res.FollowUps,
+		}
+		newCount := reqWrap.SummarizedCount
+		if res.Summarized && res.Summary != "" {
+			dropped := len(req.History) - res.KeptRecent
+			if dropped > 0 {
+				newCount += dropped
+			}
+		}
+		saveCtx, saveCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		s.persistAIChatResult(saveCtx, u.TelegramID, chatID, assistantMsg, res.Summary, newCount, res.Summarized && res.Summary != "")
+		saveCancel()
+	}
+
+	writeSSE(map[string]any{
+		"type":                "done",
+		"reply":               res.Reply,
+		"traces":              res.Traces,
+		"sources":             res.Sources,
+		"provider":            res.Provider,
+		"model":               res.Model,
+		"summary":             res.Summary,
+		"summarized":          res.Summarized,
+		"keptRecent":          res.KeptRecent,
+		"verifiedCitations":   res.VerifiedCitations,
+		"unverifiedCitations": res.UnverifiedCitations,
+		"followUps":           res.FollowUps,
+		"suggestedTitle":      res.SuggestedTitle,
 		"quota": map[string]int{
 			"used":  used,
 			"limit": limit,

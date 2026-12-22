@@ -21,11 +21,16 @@
     custom: { label: "Otro (OpenAI API)", baseUrl: "", model: "" },
   };
 
+  const DOCK_KEY = "lex_ai_docked_v1";
+
   let state = {
     open: false,
     expanded: false,
+    docked: localStorage.getItem(DOCK_KEY) === "1",
     historyOpen: false,
     settingsOpen: false,
+    editingIdx: -1,
+    hasUserScrolled: false,
     sourceMode: localStorage.getItem(MODE_KEY) || "portal", // portal | byok
     aiMode: "fast", // fast | deep | redactor
     me: { botConfigured: false, botUsername: "", aiConfigured: false, status: "guest", user: null },
@@ -38,7 +43,7 @@
     abortCtrl: null,
     byokConfig: loadByokConfig(),
     byokUnlockedKey: sessionStorage.getItem(BYOK_SESSION_KEY) || "",
-    markedReady: false,
+    markedReady: true,
     pdfReady: false,
   };
 
@@ -178,14 +183,7 @@
     });
   }
   async function ensureMarked() {
-    if (window.marked) return true;
-    try {
-      await loadScriptOnce("https://cdn.jsdelivr.net/npm/marked/marked.min.js");
-      state.markedReady = true;
-      return true;
-    } catch {
-      return false;
-    }
+    return true;
   }
   async function ensurePdfJs() {
     if (window.pdfjsLib) return window.pdfjsLib;
@@ -222,7 +220,6 @@
           continue;
         }
         if (!SAFE_TAGS.has(child.tagName)) {
-          // Drop dangerous containers entirely; unwrap harmless unknown tags.
           if (/^(SCRIPT|STYLE|IFRAME|OBJECT|EMBED|SVG|MATH|FORM|INPUT|BUTTON|TEXTAREA|LINK|META)$/i.test(child.tagName)) {
             node.removeChild(child);
           } else {
@@ -232,7 +229,6 @@
           }
           continue;
         }
-        // Strip all attributes except safe href on <a>.
         const attrs = Array.from(child.attributes);
         for (const attr of attrs) {
           if (child.tagName === "A" && attr.name.toLowerCase() === "href") {
@@ -257,18 +253,144 @@
     return doc.body.innerHTML;
   }
 
-  function renderMarkdown(md) {
-    if (window.marked && typeof window.marked.parse === "function") {
-      return sanitizeHtml(window.marked.parse(String(md || "")));
-    }
-    return esc(md).replace(/\n/g, "<br>");
+  function renderInlineMd(rawEscaped) {
+    let s = rawEscaped;
+    // Inline code protected by tokens
+    const codeTokens = [];
+    s = s.replace(/`([^`\n]+)`/g, (_, code) => {
+      codeTokens.push(`<code>${code}</code>`);
+      return `\u0000C${codeTokens.length - 1}\u0000`;
+    });
+    // Links [label](url)
+    s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, url) => {
+      const clean = safeHref(url.replace(/&amp;/g, "&"));
+      if (!clean) return label;
+      const extra = /^https?:\/\//i.test(clean) ? ` target="_blank" rel="noopener noreferrer"` : "";
+      return `<a href="${esc(clean)}"${extra}>${label}</a>`;
+    });
+    // Bold, italic, strikethrough
+    s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/__([^_\n]+)__/g, "<strong>$1</strong>");
+    s = s.replace(/(^|[^\*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
+    s = s.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
+    // Restore inline code
+    s = s.replace(/\u0000C(\d+)\u0000/g, (_, i) => codeTokens[Number(i)] || "");
+    return s;
   }
 
-  /* ---------- Page Context Detection ---------- */
+  function renderMarkdown(md) {
+    const src = String(md || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    if (!src.trim()) return "";
+
+    // Extract fenced code blocks first so their contents stay untouched.
+    const fences = [];
+    const withFences = src.replace(/```[^\n]*\n([\s\S]*?)```/g, (_, code) => {
+      fences.push(`<pre><code>${esc(code.replace(/\n$/, ""))}</code></pre>`);
+      return `\n\u0000F${fences.length - 1}\u0000\n`;
+    });
+
+    const lines = withFences.split("\n");
+    const out = [];
+    let i = 0;
+
+    const isTableSep = (ln) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(ln);
+    const parseRow = (ln) => ln.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => renderInlineMd(esc(c.trim())));
+
+    while (i < lines.length) {
+      const line = lines[i];
+      const trimmed = line.trim();
+
+      if (!trimmed) { i++; continue; }
+
+      const fMatch = trimmed.match(/^\u0000F(\d+)\u0000$/);
+      if (fMatch) {
+        out.push(fences[Number(fMatch[1])] || "");
+        i++;
+        continue;
+      }
+
+      if (/^(?:---|\*\*\*|___)$/.test(trimmed)) {
+        out.push("<hr>");
+        i++;
+        continue;
+      }
+
+      const hMatch = trimmed.match(/^(#{1,6})\s+(.*)$/);
+      if (hMatch) {
+        const lvl = hMatch[1].length;
+        out.push(`<h${lvl}>${renderInlineMd(esc(hMatch[2]))}</h${lvl}>`);
+        i++;
+        continue;
+      }
+
+      // Tables
+      if (trimmed.includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+        const head = parseRow(line);
+        let html = `<table><thead><tr>${head.map((c) => `<th>${c}</th>`).join("")}</tr></thead><tbody>`;
+        i += 2;
+        while (i < lines.length && lines[i].trim() && lines[i].includes("|")) {
+          const cols = parseRow(lines[i]);
+          html += `<tr>${cols.map((c) => `<td>${c}</td>`).join("")}</tr>`;
+          i++;
+        }
+        html += "</tbody></table>";
+        out.push(html);
+        continue;
+      }
+
+      // Blockquote
+      if (trimmed.startsWith(">")) {
+        const qLines = [];
+        while (i < lines.length && lines[i].trim().startsWith(">")) {
+          qLines.push(renderInlineMd(esc(lines[i].trim().replace(/^>\s?/, ""))));
+          i++;
+        }
+        out.push(`<blockquote><p>${qLines.join("<br>")}</p></blockquote>`);
+        continue;
+      }
+
+      // Unordered list
+      if (/^[-*+]\s+/.test(trimmed)) {
+        const items = [];
+        while (i < lines.length && /^[-*+]\s+/.test(lines[i].trim())) {
+          items.push(`<li>${renderInlineMd(esc(lines[i].trim().replace(/^[-*+]\s+/, "")))}</li>`);
+          i++;
+        }
+        out.push(`<ul>${items.join("")}</ul>`);
+        continue;
+      }
+
+      // Ordered list
+      if (/^\d+[.)]\s+/.test(trimmed)) {
+        const items = [];
+        while (i < lines.length && /^\d+[.)]\s+/.test(lines[i].trim())) {
+          items.push(`<li>${renderInlineMd(esc(lines[i].trim().replace(/^\d+[.)]\s+/, "")))}</li>`);
+          i++;
+        }
+        out.push(`<ol>${items.join("")}</ol>`);
+        continue;
+      }
+
+      // Paragraph
+      const pLines = [];
+      while (i < lines.length && lines[i].trim()) {
+        const t = lines[i].trim();
+        if (/^(#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>|---|\*\*\*|\u0000F\d+\u0000)/.test(t)) break;
+        if (t.includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) break;
+        pLines.push(renderInlineMd(esc(t)));
+        i++;
+      }
+      if (pLines.length) out.push(`<p>${pLines.join("<br>")}</p>`);
+    }
+
+    return sanitizeHtml(out.join(""));
+  }
+
+  /* ---------- Page Context Detection (DB-first, no noisy UI scraping) ---------- */
   function findVisibleArticle() {
-    const focused = document.querySelector(".articulo-card.focused");
+    const focused = document.querySelector("#articles-container .articulo-card.focused");
     if (focused && focused.id) return focused;
-    const cards = document.querySelectorAll(".articulo-card[id]");
+    const cards = document.querySelectorAll("#articles-container .articulo-card[id]");
     if (!cards.length) return null;
     const vh = window.innerHeight || document.documentElement.clientHeight || 800;
     const targetY = Math.min(200, vh * 0.25);
@@ -316,22 +438,19 @@
       ctx.pageType = "norma";
       ctx.idBoe = mLaw[1].toUpperCase();
       ctx.bloque = mLaw[2] || "title1";
+      // Fix stale #art=... priority: honor hash on initial load, honor visible article after scrolling.
       const hashArt = hashParams.get("art");
-      if (hashArt) {
+      const vis = findVisibleArticle();
+      if (state.hasUserScrolled && vis && vis.id) {
+        ctx.artSlug = vis.id;
+      } else if (hashArt) {
         ctx.artSlug = hashArt;
-        const el = document.getElementById(hashArt) || document.getElementById("art-" + hashArt);
-        if (el) ctx.visibleText = (el.innerText || el.textContent || "").trim().slice(0, 2200);
-      } else {
-        const vis = findVisibleArticle();
-        if (vis && vis.id) {
-          ctx.artSlug = vis.id;
-          ctx.visibleText = (vis.innerText || vis.textContent || "").trim().slice(0, 2200);
-        }
+      } else if (vis && vis.id) {
+        ctx.artSlug = vis.id;
       }
+      // Deliberately omit visibleText on /l/ pages so backend loads authoritative DB text with zero UI chrome.
     } else if (path === "/buscar") {
       ctx.pageType = "search";
-      const reader = document.getElementById("reader");
-      if (reader) ctx.visibleText = (reader.innerText || "").trim().slice(0, 1600);
     } else if (path === "/novedades") {
       ctx.pageType = "novedades";
     } else if (path === "/tablon") {
@@ -376,6 +495,7 @@
     settings: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
     expand: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>`,
     close: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>`,
+    dock: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14 4v16"/></svg>`,
     clip: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>`,
   };
 
@@ -387,8 +507,9 @@
       <div class="ai-title"><span class="ai-title-icon">${AI_SVG.scale}</span><span>Asistente IA</span><span class="ai-badge" id="ai-status-badge">BOE</span></div>
       <button type="button" class="ai-icon-btn" id="ai-btn-history" title="Historial (30 días, prorrogables en los últimos 10)" aria-label="Historial">${AI_SVG.history}</button>
       <button type="button" class="ai-icon-btn" id="ai-btn-settings" title="Configuración API / Privacidad" aria-label="Configuración">${AI_SVG.settings}</button>
+      <button type="button" class="ai-icon-btn ai-dock-btn" id="ai-btn-dock" title="Acoplar panel lateral en escritorio" aria-label="Acoplar">${AI_SVG.dock}</button>
       <button type="button" class="ai-icon-btn" id="ai-btn-expand" title="Ampliar o reducir" aria-label="Ampliar">${AI_SVG.expand}</button>
-      <button type="button" class="ai-icon-btn" id="ai-btn-close" title="Cerrar" aria-label="Cerrar">${AI_SVG.close}</button>
+      <button type="button" class="ai-icon-btn" id="ai-btn-close" title="Cerrar (Esc)" aria-label="Cerrar">${AI_SVG.close}</button>
     </div>
     <div class="ai-subbar">
       <div class="ai-mode-tabs">
@@ -396,9 +517,9 @@
         <button type="button" class="ai-mode-tab" data-src="byok">Mi API</button>
       </div>
       <select id="ai-profile-select" title="Perfil de respuesta">
-        <option value="fast">Rápido</option>
-        <option value="deep">Profundo</option>
-        <option value="redactor">Redactor</option>
+        <option value="fast">Rápido · Directo</option>
+        <option value="deep">Profundo · Análisis</option>
+        <option value="redactor">Redactor · Escritos</option>
       </select>
       <span class="ai-quota" id="ai-quota-label"></span>
     </div>
@@ -411,18 +532,20 @@
       <div class="ai-main" id="ai-main">
         <div class="ai-drop-overlay" id="ai-drop-overlay">Suelta aquí imágenes, PDFs o texto</div>
         <div class="ai-messages" id="ai-messages"></div>
+        <button type="button" class="ai-scroll-bottom" id="ai-scroll-bottom" title="Ir al final" hidden>↓ Ir al final</button>
+        <div class="ai-toast" id="ai-toast" role="status" aria-live="polite" hidden></div>
         <div class="ai-input-wrap">
           <div id="ai-ctx-row"></div>
           <div class="ai-att-bar" id="ai-att-bar" style="display:none;"></div>
           <div class="ai-input-row">
-            <input type="file" id="ai-file-input" multiple accept="image/*,.pdf,.txt,.md,.csv,.json,.xml,.log" hidden>
-            <button type="button" class="ai-attach-btn" id="ai-btn-attach" title="Adjuntar PDF, imagen o texto" aria-label="Adjuntar archivo">${AI_SVG.clip}</button>
+            <input type="file" id="ai-file-input" multiple accept="image/*,.pdf,.txt,.md,.csv,.json,.xml,.html,.log" hidden>
+            <button type="button" class="ai-attach-btn" id="ai-btn-attach" title="Adjuntar PDF, imagen o texto (se compacta automáticamente)" aria-label="Adjuntar archivo">${AI_SVG.clip}</button>
             <textarea id="ai-input" rows="1" placeholder="Pregunta sobre esta ley o cita un artículo (ej. 138 cp)…"></textarea>
             <button type="button" class="ai-send-btn" id="ai-btn-send">Enviar</button>
           </div>
           <div class="ai-foot-note">
             <span id="ai-sync-note">Historial local: 30 días prorrogables</span>
-            <span>Verifica siempre en el BOE</span>
+            <span>Verifica siempre en el BOE · Ctrl+J</span>
           </div>
         </div>
         <div class="ai-settings-overlay" id="ai-settings"></div>
@@ -434,6 +557,26 @@
   document.body.appendChild(panel);
 
   const $ = (id) => document.getElementById(id);
+
+  let toastTimer = null;
+  function showToast(msg, isError = false) {
+    const el = $("ai-toast");
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.toggle("error", isError);
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, 2600);
+  }
+
+  function applyDockedState() {
+    const wide = window.innerWidth >= 1280;
+    const active = state.open && state.docked && !state.expanded && wide;
+    document.body.classList.toggle("ai-docked", active);
+    panel.classList.toggle("docked", active);
+    const btn = $("ai-btn-dock");
+    if (btn) btn.classList.toggle("active", state.docked);
+  }
 
   function isCloudSynced() {
     return !!(state.me && state.me.user && state.me.status !== "guest");
@@ -854,16 +997,50 @@
       bubble.className = "ai-msg-bubble";
 
       if (m.role === "user") {
-        let html = "";
-        if (m.attachments && m.attachments.length) {
-          html += `<div style="font-size:0.74rem;opacity:0.9;margin-bottom:4px;">${m.attachments.map((a) => `📎 ${esc(a.name)}`).join(" · ")}</div>`;
+        if (state.editingIdx === idx) {
+          bubble.classList.add("editing");
+          bubble.innerHTML = `
+            <textarea class="ai-inline-edit" id="ai-inline-edit-ta" rows="3">${esc(m.content)}</textarea>
+            <div class="ai-inline-edit-actions">
+              <button type="button" class="ai-mini-btn" id="ai-edit-cancel">Cancelar</button>
+              <button type="button" class="ai-mini-btn primary" id="ai-edit-save">Guardar y enviar</button>
+            </div>`;
+          const ta = bubble.querySelector("#ai-inline-edit-ta");
+          bubble.querySelector("#ai-edit-cancel").onclick = () => {
+            state.editingIdx = -1;
+            renderMessages();
+          };
+          bubble.querySelector("#ai-edit-save").onclick = () => {
+            const next = (ta.value || "").trim();
+            if (!next) return;
+            state.editingIdx = -1;
+            chat.messages = chat.messages.slice(0, idx);
+            chat.summary = "";
+            chat.summarizedCount = 0;
+            saveChats();
+            sendMessage(next, []);
+          };
+        } else {
+          let html = "";
+          if (m.attachments && m.attachments.length) {
+            html += `<div style="font-size:0.74rem;opacity:0.9;margin-bottom:4px;">${m.attachments.map((a) => `📎 ${esc(a.name)}`).join(" · ")}</div>`;
+          }
+          html += esc(m.content).replace(/\n/g, "<br>");
+          bubble.innerHTML = html;
         }
-        html += esc(m.content).replace(/\n/g, "<br>");
-        bubble.innerHTML = html;
       } else {
         let traceHtml = "";
-        if (m.traces && m.traces.length) {
-          traceHtml = `<div class="ai-traces">${m.traces.map((t) => `<div>${esc(t)}</div>`).join("")}</div>`;
+        const stepCount = Array.isArray(m.traces) ? m.traces.length : 0;
+        const vCount = typeof m.verifiedCitations === "number" ? m.verifiedCitations : 0;
+        const uCount = typeof m.unverifiedCitations === "number" ? m.unverifiedCitations : 0;
+        if (stepCount > 0 || vCount > 0 || uCount > 0) {
+          const parts = [];
+          if (vCount > 0) parts.push(`${vCount} ${vCount === 1 ? "cita verificada" : "citas verificadas"}`);
+          if (uCount > 0) parts.push(`${uCount} sin verificar`);
+          if (stepCount > 0) parts.push(`${stepCount} ${stepCount === 1 ? "paso" : "pasos"}`);
+          const icon = uCount > 0 ? "⚠" : "✓";
+          const items = (m.traces || []).map((t) => `<li>${esc(t)}</li>`).join("");
+          traceHtml = `<details class="ai-traces-details"><summary>${icon} ${esc(parts.join(" · "))}</summary>${items ? `<ul>${items}</ul>` : ""}</details>`;
         }
         let srcHtml = "";
         if (m.sources && m.sources.length) {
@@ -875,28 +1052,36 @@
             })
             .join("")}</div>`;
         }
-        bubble.innerHTML = `${traceHtml}<div class="ai-md">${renderMarkdown(m.content)}</div>${srcHtml}`;
+        let followHtml = "";
+        if (idx === chat.messages.length - 1 && !chat.pending && Array.isArray(m.followUps) && m.followUps.length) {
+          followHtml = `<div class="ai-followups">${m.followUps
+            .map((q) => `<button type="button" class="ai-followup-chip" data-fq="${esc(q)}">${esc(q)}</button>`)
+            .join("")}</div>`;
+        }
+        bubble.innerHTML = `${traceHtml}<div class="ai-md">${renderMarkdown(m.content)}</div>${srcHtml}${followHtml}`;
+        bubble.querySelectorAll("[data-fq]").forEach((btn) => {
+          btn.onclick = () => {
+            if (state.generating) return;
+            sendMessage(btn.dataset.fq, []);
+          };
+        });
       }
 
       const actions = document.createElement("div");
       actions.className = "ai-msg-actions";
       if (m.role === "user") {
         actions.innerHTML = `
-          <button type="button" class="ai-mini-btn" data-act="edit">✏️ Editar</button>
-          <button type="button" class="ai-mini-btn" data-act="rewind">⏪ Volver</button>
-          <button type="button" class="ai-mini-btn" data-act="copy">📋 Copiar</button>`;
+          <button type="button" class="ai-mini-btn" data-act="edit">Editar</button>
+          <button type="button" class="ai-mini-btn" data-act="rewind">Volver aquí</button>
+          <button type="button" class="ai-mini-btn" data-act="copy">Copiar</button>`;
         actions.querySelector('[data-act="edit"]').onclick = () => {
           if (state.generating) return;
-          const next = prompt("Editar mensaje:", m.content);
-          if (!next || !next.trim()) return;
-          chat.messages = chat.messages.slice(0, idx);
-          chat.summary = "";
-          chat.summarizedCount = 0;
-          saveChats();
-          sendMessage(next.trim(), []);
+          state.editingIdx = idx;
+          renderMessages();
         };
         actions.querySelector('[data-act="rewind"]').onclick = () => {
           if (state.generating) return;
+          state.editingIdx = -1;
           chat.messages = chat.messages.slice(0, idx);
           chat.summary = "";
           chat.summarizedCount = 0;
@@ -904,17 +1089,21 @@
           $("ai-input").value = m.content;
           renderMessages();
         };
-        actions.querySelector('[data-act="copy"]').onclick = () => navigator.clipboard?.writeText(m.content);
+        actions.querySelector('[data-act="copy"]').onclick = () => {
+          navigator.clipboard?.writeText(m.content).then(() => showToast("Copiado al portapapeles"));
+        };
       } else {
         actions.innerHTML = `
-          <button type="button" class="ai-mini-btn" data-act="copy-txt">📄 Texto</button>
-          <button type="button" class="ai-mini-btn" data-act="copy-md">📝 Markdown</button>
-          <button type="button" class="ai-mini-btn" data-act="regen">🔄 Regenerar</button>`;
+          <button type="button" class="ai-mini-btn" data-act="copy-txt">Copiar</button>
+          <button type="button" class="ai-mini-btn" data-act="copy-md">Markdown</button>
+          <button type="button" class="ai-mini-btn" data-act="regen">Regenerar</button>`;
         actions.querySelector('[data-act="copy-txt"]').onclick = () => {
           const txt = bubble.querySelector(".ai-md")?.innerText || m.content;
-          navigator.clipboard?.writeText(txt);
+          navigator.clipboard?.writeText(txt).then(() => showToast("Respuesta copiada"));
         };
-        actions.querySelector('[data-act="copy-md"]').onclick = () => navigator.clipboard?.writeText(m.content);
+        actions.querySelector('[data-act="copy-md"]').onclick = () => {
+          navigator.clipboard?.writeText(m.content).then(() => showToast("Markdown copiado"));
+        };
         actions.querySelector('[data-act="regen"]').onclick = () => {
           if (state.generating) return;
           let uIdx = idx - 1;
@@ -1104,6 +1293,79 @@
     });
   }
 
+  function compactClientText(name, kind, raw) {
+    let s = String(raw || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    const lower = String(name || "").toLowerCase();
+    if (lower.endsWith(".json")) {
+      try { s = JSON.stringify(JSON.parse(s)); } catch {}
+    } else if (lower.endsWith(".html") || lower.endsWith(".htm") || lower.endsWith(".xml")) {
+      s = s.replace(/<script[\s\S]*?<\/script>/gi, " ")
+           .replace(/<style[\s\S]*?<\/style>/gi, " ")
+           .replace(/<[^>]+>/g, "\n");
+    }
+    const lines = s.split("\n");
+    const freq = Object.create(null);
+    if (kind === "pdf") {
+      for (const ln of lines) {
+        const t = ln.replace(/[ \t]+/g, " ").trim();
+        if (t.length >= 8 && t.length <= 120) {
+          const k = t.toLowerCase();
+          freq[k] = (freq[k] || 0) + 1;
+        }
+      }
+    }
+    const kept = [];
+    for (const ln of lines) {
+      let t = ln.replace(/[ \t]+/g, " ").trim();
+      if (!t) { kept.push(""); continue; }
+      if (/^(?:p[aá]g(?:ina)?\.?\s*\d+(?:\s*(?:de|\/)\s*\d+)?|[-–—]?\s*\d+\s*[-–—]?)$/i.test(t)) continue;
+      if (kind === "pdf" && !t.startsWith("[Pág.") && t.length >= 8 && t.length <= 120 && freq[t.toLowerCase()] >= 3) continue;
+      if (lower.endsWith(".csv")) t = t.replace(/[,;\t ]+$/, "");
+      kept.push(t);
+    }
+    return kept.join("\n").replace(/\n{3,}/g, "\n\n").trim().slice(0, 26000);
+  }
+
+  function compressImageFile(file) {
+    return new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onerror = reject;
+      fr.onload = () => {
+        const rawUrl = String(fr.result || "");
+        // Keep tiny images untouched.
+        if (file.size <= 220 * 1024 || /^image\/gif/i.test(file.type)) {
+          resolve(rawUrl);
+          return;
+        }
+        const img = new Image();
+        img.onerror = () => resolve(rawUrl);
+        img.onload = () => {
+          const maxDim = 1400;
+          let w = img.naturalWidth || img.width;
+          let h = img.naturalHeight || img.height;
+          if (!w || !h) { resolve(rawUrl); return; }
+          if (w > maxDim || h > maxDim) {
+            const scale = maxDim / Math.max(w, h);
+            w = Math.round(w * scale);
+            h = Math.round(h * scale);
+          }
+          const canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) { resolve(rawUrl); return; }
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          const compressed = canvas.toDataURL("image/jpeg", 0.82);
+          resolve(compressed.length < rawUrl.length ? compressed : rawUrl);
+        };
+        img.src = rawUrl;
+      };
+      fr.readAsDataURL(file);
+    });
+  }
+
   async function addFiles(fileList) {
     for (const file of Array.from(fileList || [])) {
       if (state.attachments.length >= 5) break;
@@ -1112,12 +1374,7 @@
       const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
       try {
         if (isImg) {
-          const dataUrl = await new Promise((res, rej) => {
-            const fr = new FileReader();
-            fr.onerror = rej;
-            fr.onload = () => res(fr.result);
-            fr.readAsDataURL(file);
-          });
+          const dataUrl = await compressImageFile(file);
           state.attachments.push({ id, name: file.name, kind: "image", dataUrl });
         } else if (isPdf) {
           const pdfjs = await ensurePdfJs();
@@ -1130,19 +1387,21 @@
             const c = await page.getTextContent();
             chunks.push(`[Pág. ${p}] ` + c.items.map((it) => it.str).join(" "));
           }
-          state.attachments.push({ id, name: file.name, kind: "pdf", pages: pdf.numPages, text: chunks.join("\n\n").slice(0, 35000) });
+          const text = compactClientText(file.name, "pdf", chunks.join("\n\n"));
+          state.attachments.push({ id, name: file.name, kind: "pdf", pages: pdf.numPages, text });
         } else {
-          const txt = await file.text();
-          state.attachments.push({ id, name: file.name, kind: "text", text: txt.slice(0, 35000) });
+          const rawTxt = await file.text();
+          const text = compactClientText(file.name, "text", rawTxt);
+          state.attachments.push({ id, name: file.name, kind: "text", text });
         }
       } catch (err) {
-        alert(`No se pudo adjuntar "${file.name}": ${err.message}`);
+        showToast(`No se pudo adjuntar "${file.name}": ${err.message}`, true);
       }
     }
     renderAttBar();
   }
 
-  /* ---------- Send Message (Portal OR BYOK) ---------- */
+  /* ---------- Send Message (Portal SSE OR BYOK) ---------- */
   function setGenerating(active) {
     state.generating = active;
     const btn = $("ai-btn-send");
@@ -1154,9 +1413,9 @@
     const key = state.byokUnlockedKey;
     const base = (state.byokConfig.baseUrl || "").replace(/\/+$/, "");
     const model = state.byokConfig.model || "";
-    if (!base || !model) throw new Error("Configura URL y modelo en ⚙️ Ajustes.");
+    if (!base || !model) throw new Error("Configura URL y modelo en Ajustes.");
     if (state.byokConfig.provider !== "ollama" && !key) {
-      throw new Error(state.byokConfig.encryptedKey ? "Desbloquea tu clave en ⚙️ Ajustes." : "Introduce tu API Key en ⚙️ Ajustes.");
+      throw new Error(state.byokConfig.encryptedKey ? "Desbloquea tu clave en Ajustes." : "Introduce tu API Key en Ajustes.");
     }
 
     const endpoint = /\/chat\/completions$/i.test(base) ? base : `${base}/chat/completions`;
@@ -1176,7 +1435,7 @@
       const recent = history.slice(splitIdx);
       try {
         const sumInput = (activeSummary ? `RESUMEN PREVIO:\n${activeSummary}\n\n` : "") +
-          "MENSAJES A RESUMIR:\n" + older.map((m) => `${m.role === "user" ? "Usuario" : "Asistente"}: ${String(m.content || "").slice(0, 1400)}`).join("\n");
+          "MENSAJES A RESUMIR:\n" + older.map((m) => `${m.role === "user" ? "U" : "A"}: ${String(m.content || "").slice(0, 1000)}`).join("\n");
         const sRes = await fetch(endpoint, {
           method: "POST",
           headers,
@@ -1184,7 +1443,7 @@
             model,
             temperature: 0.1,
             messages: [
-              { role: "system", content: "Resume de forma concisa esta conversación jurídica en español conservando hechos, dudas, leyes/artículos citados y conclusiones. Máximo 200 palabras." },
+              { role: "system", content: "Resume de forma concisa esta conversación jurídica en español conservando hechos, dudas, leyes/artículos citados y conclusiones. Máximo 180 palabras." },
               { role: "user", content: sumInput },
             ],
           }),
@@ -1194,58 +1453,43 @@
           const sData = await sRes.json();
           const sTxt = (sData.choices?.[0]?.message?.content || "").trim();
           if (sTxt) {
-            activeSummary = sTxt.slice(0, 2400);
+            activeSummary = sTxt.slice(0, 2000);
             activeHistory = recent;
             summarized = true;
             keptRecent = recent.length;
-            traces.push(`🗜️ Memoria comprimida (${older.length} mensajes resumidos, ${recent.length} recientes)`);
+            traces.push(`Memoria optimizada (${older.length} mensajes resumidos)`);
           }
         }
       } catch {}
     }
 
     let ctxText = "";
-    if (ctxObj) {
-      try {
-        const cr = await fetch("/api/v1/ai/context", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(ctxObj),
-          signal,
-        });
-        if (cr.ok) {
-          const cb = await cr.json();
-          if (cb.contextText) {
-            ctxText += cb.contextText + "\n\n";
-            traces.push("📍 Contexto de pantalla: " + cb.summary);
-          }
-          if (Array.isArray(cb.sources)) sources.push(...cb.sources);
-        }
-      } catch {}
-    }
-
     try {
-      const sr = await fetch(`/api/v1/search?q=${encodeURIComponent(text)}&limit=6`, { signal });
-      if (sr.ok) {
-        const sdata = await sr.json();
-        const arts = (sdata.articulos || []).slice(0, 5);
-        if (arts.length) {
-          ctxText += "RESULTADOS DE BÚSQUEDA EN LA BD LOCAL:\n" + arts.map((a) => `- ${a.idBoe} · ${a.artTitulo} (/l/${a.idBoe}/${a.bloqueSlug}#art=${a.numArt})`).join("\n") + "\n\n";
-          traces.push(`🔎 Búsqueda FTS5 local: ${arts.length} artículos`);
-          arts.forEach((a) => sources.push({ kind: "articulo", label: `${a.idBoe} · ${a.artTitulo}`, url: `/l/${a.idBoe}/${a.bloqueSlug}#art=${a.numArt}` }));
+      const pr = await fetch("/api/v1/ai/preload", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ context: ctxObj || null, question: text, limit: 4 }),
+        signal,
+      });
+      if (pr.ok) {
+        const pb = await pr.json();
+        if (pb.contextText) {
+          ctxText += pb.contextText + "\n\n";
+          traces.push(pb.summary ? `Contexto verificado: ${pb.summary}` : "Artículos relevantes precargados desde SQLite");
         }
+        if (Array.isArray(pb.sources)) sources.push(...pb.sources);
       }
     } catch {}
 
-    const attTxt = attachments.filter((a) => a.text).map((a) => `<archivo nombre="${a.name}">\n${a.text.slice(0, 12000)}\n</archivo>`).join("\n\n");
+    const attTxt = attachments.filter((a) => a.text).map((a) => `<adjunto nombre="${a.name}">\n${a.text.slice(0, 11000)}\n</adjunto>`).join("\n\n");
     const imgs = attachments.filter((a) => a.kind === "image" && a.dataUrl).map((a) => ({ type: "image_url", image_url: { url: a.dataUrl } }));
 
-    let sys = "Eres un asistente jurídico español conectado a esta web de legislación consolidada del BOE. Cita con enlaces relativos (/l/BOE-A-.../bloque#art=num) cuando estén en el contexto. No inventes artículos ni plazos.";
-    if (activeSummary) sys += `\n\nMEMORIA RESUMIDA DE LA CONVERSACIÓN ANTERIOR:\n${activeSummary}`;
+    let sys = "Eres un asistente jurídico español conectado a esta web de legislación consolidada del BOE. Fundamenta tus respuestas en los textos recuperados, señala artículos DEROGADOS o sin snapshot histórico, y cita con enlaces relativos (/l/BOE-A-.../bloque#art=num). No inventes artículos ni jurisprudencia.";
+    if (activeSummary) sys += `\n\nMEMORIA RESUMIDA:\n${activeSummary}`;
     const userStr = `${ctxText}${attTxt ? attTxt + "\n\n" : ""}CONSULTA:\n${text}`;
     const messages = [
       { role: "system", content: sys },
-      ...activeHistory.map((m) => ({ role: m.role, content: m.content })),
+      ...activeHistory.map((m) => ({ role: m.role, content: String(m.content || "").slice(0, 2000) })),
       { role: "user", content: imgs.length ? [{ type: "text", text: userStr }, ...imgs] : userStr },
     ];
 
@@ -1264,7 +1508,54 @@
       summary: activeSummary,
       summarized,
       keptRecent,
+      followUps: ["Comprobar concordancias y reformas anteriores", "Buscar jurisprudencia aplicable"],
     };
+  }
+
+  async function sendPortalStream(payload, signal, onStatus, onDelta) {
+    const res = await fetch("/api/v1/ai/chat/stream", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify(payload),
+      signal,
+    });
+    const ct = (res.headers.get("Content-Type") || "").toLowerCase();
+    if (!res.ok || !ct.includes("text/event-stream") || !res.body) {
+      let msg = `HTTP ${res.status}`;
+      try {
+        const d = await res.json();
+        if (d.error) msg = d.error;
+      } catch {}
+      throw new Error(msg);
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let finalData = null;
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split("\n\n");
+      buffer = parts.pop() || "";
+      for (const block of parts) {
+        const line = block.trim();
+        if (!line.startsWith("data:")) continue;
+        const raw = line.slice(5).trim();
+        if (!raw) continue;
+        let ev;
+        try { ev = JSON.parse(raw); } catch { continue; }
+        if (ev.type === "status" && ev.text) onStatus(ev.text);
+        else if (ev.type === "delta" && ev.text) onDelta(ev.text);
+        else if (ev.type === "error") throw new Error(ev.text || "Error en streaming");
+        else if (ev.type === "done") finalData = ev;
+      }
+    }
+    if (!finalData) throw new Error("La respuesta se interrumpió antes de completarse.");
+    return finalData;
   }
 
   async function sendMessage(text, atts) {
@@ -1273,8 +1564,9 @@
       return;
     }
     const chat = getActiveChat(true);
-    if (chat.messages.length === 0) {
-      chat.title = (text || atts[0]?.name || "Consulta").slice(0, 40);
+    const isFirstTurn = chat.messages.length === 0;
+    if (isFirstTurn) {
+      chat.title = (text || atts[0]?.name || "Consulta").slice(0, 48);
     }
     const summarizedCount = chat.summarizedCount || 0;
     const prevSummary = chat.summary || "";
@@ -1289,7 +1581,7 @@
     const box = $("ai-messages");
     const pendingEl = document.createElement("div");
     pendingEl.className = "ai-msg assistant";
-    pendingEl.innerHTML = `<div class="ai-msg-bubble"><em>Consultando base de datos BOE y redactando…</em></div>`;
+    pendingEl.innerHTML = `<div class="ai-msg-bubble"><div class="ai-stream-status" id="ai-stream-status">Consultando base de datos consolidada…</div><div class="ai-md" id="ai-stream-md"></div></div>`;
     box.appendChild(pendingEl);
     box.scrollTop = box.scrollHeight;
 
@@ -1301,39 +1593,62 @@
     }
     const ctxObj = state.contextEnabled ? state.pageContext : null;
 
+    let streamAcc = "";
+    let renderPending = false;
+    const scheduleStreamRender = () => {
+      if (renderPending) return;
+      renderPending = true;
+      requestAnimationFrame(() => {
+        renderPending = false;
+        const mdEl = pendingEl.querySelector("#ai-stream-md");
+        if (mdEl) mdEl.innerHTML = renderMarkdown(streamAcc);
+        if (box.scrollHeight - box.scrollTop - box.clientHeight < 140) {
+          box.scrollTop = box.scrollHeight;
+        }
+      });
+    };
+
     try {
       await ensureMarked();
       let result;
       if (state.sourceMode === "portal") {
-        const res = await fetch("/api/v1/ai/chat", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          credentials: "same-origin",
-          body: JSON.stringify({
-            chatId: chat.id,
-            chatTitle: chat.title || "Consulta",
-            summarizedCount,
-            message: text,
-            history: historySnapshot,
-            summary: prevSummary,
-            context: ctxObj,
-            attachments: atts,
-            mode: state.aiMode,
-          }),
-          signal: state.abortCtrl.signal,
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-        result = data;
-        if (data.quota && state.me.user) {
-          state.me.user.usedToday = data.quota.used;
-          state.me.user.dailyLimit = data.quota.limit;
+        const payload = {
+          chatId: chat.id,
+          chatTitle: chat.title || "Consulta",
+          summarizedCount,
+          message: text,
+          history: historySnapshot,
+          summary: prevSummary,
+          context: ctxObj,
+          attachments: atts,
+          mode: state.aiMode,
+        };
+        result = await sendPortalStream(
+          payload,
+          state.abortCtrl.signal,
+          (statusTxt) => {
+            const stEl = pendingEl.querySelector("#ai-stream-status");
+            if (stEl) stEl.textContent = statusTxt;
+          },
+          (chunk) => {
+            streamAcc += chunk;
+            const stEl = pendingEl.querySelector("#ai-stream-status");
+            if (stEl) stEl.textContent = "Redactando respuesta…";
+            scheduleStreamRender();
+          }
+        );
+        if (result.quota && state.me.user) {
+          state.me.user.usedToday = result.quota.used;
+          state.me.user.dailyLimit = result.quota.limit;
           renderSubbar();
         }
       } else {
         result = await sendByok(text, historySnapshot, prevSummary, ctxObj, atts, state.abortCtrl.signal);
       }
 
+      if (isFirstTurn && result.suggestedTitle) {
+        chat.title = result.suggestedTitle;
+      }
       if (result.summarized && result.summary) {
         chat.summary = result.summary;
         const kept = typeof result.keptRecent === "number" ? result.keptRecent : 4;
@@ -1347,16 +1662,20 @@
         content: result.reply,
         traces: result.traces || [],
         sources: result.sources || [],
+        verifiedCitations: result.verifiedCitations || 0,
+        unverifiedCitations: result.unverifiedCitations || 0,
+        followUps: result.followUps || [],
       });
       chat.updatedAt = Date.now();
       saveChats();
+      renderHistory();
       if (state.sourceMode !== "portal" && isCloudSynced()) {
         pushChatToServer(chat);
       }
       renderMessages();
     } catch (err) {
       if (err && err.name === "AbortError") {
-        pendingEl.innerHTML = `<div class="ai-msg-bubble"><em>⏹️ Generación detenida.</em></div>`;
+        pendingEl.innerHTML = `<div class="ai-msg-bubble"><em>Generación detenida.</em></div>`;
       } else {
         pendingEl.innerHTML = `<div class="ai-msg-bubble" style="color:var(--danger);"><strong>Error:</strong> ${esc(err.message)}</div>`;
       }
@@ -1372,15 +1691,34 @@
     state.contextEnabled = true;
     state.open = true;
     panel.classList.add("open");
+    applyDockedState();
     renderContextChip();
     renderHistory();
-    ensureMarked();
     fetchMe();
   }
 
-  fab.onclick = () => (state.open ? (state.open = false, panel.classList.remove("open")) : openPanel());
-  $("ai-btn-close").onclick = () => { state.open = false; panel.classList.remove("open"); };
-  $("ai-btn-expand").onclick = () => { state.expanded = !state.expanded; panel.classList.toggle("expanded", state.expanded); };
+  function closePanel() {
+    state.open = false;
+    panel.classList.remove("open");
+    applyDockedState();
+  }
+
+  fab.onclick = () => (state.open ? closePanel() : openPanel());
+  $("ai-btn-close").onclick = closePanel;
+  $("ai-btn-dock").onclick = () => {
+    state.docked = !state.docked;
+    if (state.docked) {
+      state.expanded = false;
+      panel.classList.remove("expanded");
+    }
+    localStorage.setItem(DOCK_KEY, state.docked ? "1" : "0");
+    applyDockedState();
+  };
+  $("ai-btn-expand").onclick = () => {
+    state.expanded = !state.expanded;
+    panel.classList.toggle("expanded", state.expanded);
+    applyDockedState();
+  };
   $("ai-btn-history").onclick = () => { state.historyOpen = !state.historyOpen; $("ai-history").classList.toggle("open", state.historyOpen); renderHistory(); };
   $("ai-btn-settings").onclick = () => {
     state.settingsOpen = !state.settingsOpen;
@@ -1389,6 +1727,7 @@
   };
   $("ai-btn-new-chat").onclick = () => {
     state.activeChatId = null;
+    state.editingIdx = -1;
     getActiveChat(true);
     state.historyOpen = false;
     $("ai-history").classList.remove("open");
@@ -1408,6 +1747,18 @@
 
   $("ai-btn-attach").onclick = () => $("ai-file-input").click();
   $("ai-file-input").onchange = (e) => { addFiles(e.target.files); e.target.value = ""; };
+
+  const aiMessagesEl = $("ai-messages");
+  const scrollBottomBtn = $("ai-scroll-bottom");
+  if (aiMessagesEl && scrollBottomBtn) {
+    aiMessagesEl.addEventListener("scroll", () => {
+      const dist = aiMessagesEl.scrollHeight - aiMessagesEl.scrollTop - aiMessagesEl.clientHeight;
+      scrollBottomBtn.hidden = dist < 160;
+    }, { passive: true });
+    scrollBottomBtn.onclick = () => {
+      aiMessagesEl.scrollTo({ top: aiMessagesEl.scrollHeight, behavior: "smooth" });
+    };
+  }
 
   const aiMain = $("ai-main");
   const dropOv = $("ai-drop-overlay");
@@ -1454,14 +1805,14 @@
 
   function togglePanel() {
     if (state.open) {
-      state.open = false;
-      panel.classList.remove("open");
+      closePanel();
     } else {
       openPanel();
     }
   }
 
   function refreshContext() {
+    state.hasUserScrolled = false;
     state.contextEnabled = true;
     state.pageContext = detectPageContext();
     renderContextChip();
@@ -1469,6 +1820,7 @@
 
   let scrollCtxTimer = null;
   window.addEventListener("scroll", () => {
+    state.hasUserScrolled = true;
     if (!state.open || !state.contextEnabled) return;
     clearTimeout(scrollCtxTimer);
     scrollCtxTimer = setTimeout(() => {
@@ -1480,13 +1832,36 @@
     }, 220);
   }, { passive: true });
   window.addEventListener("hashchange", () => {
+    state.hasUserScrolled = false;
     if (state.open && state.contextEnabled) refreshContext();
+  });
+  window.addEventListener("resize", () => {
+    if (state.open) applyDockedState();
+  });
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "j") {
+      e.preventDefault();
+      togglePanel();
+      if (state.open) setTimeout(() => inputEl.focus(), 120);
+      return;
+    }
+    if (e.key === "Escape" && state.open) {
+      if (state.settingsOpen) {
+        state.settingsOpen = false;
+        $("ai-settings").classList.remove("open");
+      } else if (state.historyOpen) {
+        state.historyOpen = false;
+        $("ai-history").classList.remove("open");
+      } else {
+        closePanel();
+      }
+    }
   });
 
   window.LEX_AI = {
     open: openPanel,
     toggle: togglePanel,
-    close: () => { state.open = false; panel.classList.remove("open"); },
+    close: closePanel,
     onNavigate: refreshContext,
     refreshAuth: fetchMe,
     isOpen: () => state.open,

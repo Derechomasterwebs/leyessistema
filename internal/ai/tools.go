@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/Derechomasterwebs/leyessistema/internal/boe"
 	"github.com/Derechomasterwebs/leyessistema/internal/db"
@@ -13,9 +15,11 @@ import (
 )
 
 var (
-	rxBOEID   = regexp.MustCompile(`(?i)^BOE-[A-Z]-\d{4}-\d+$`)
+	rxBOEID    = regexp.MustCompile(`(?i)^BOE-[A-Z]-\d{4}-\d+$`)
 	rxSafeDate = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
-	rxCitas   = regexp.MustCompile(`(?i)\bart(?:[íi]culos?|\.?)\s*([\d,\s(?:y|e|bis|ter|quater|quinquies|sexies)]+?)\s*(?:del?\s+|de\s+la\s+|de\s+el\s+)?([A-ZÁÉÍÓÚÑa-záéíóúñ]{2,20})\b`)
+	// Matches "art. 138 CP", "arts. 14 y 15 de la CE", "artículo 1902 del Código Civil", "art. 142 bis CP".
+	rxCitas = regexp.MustCompile(`(?i)\bart(?:[íi]culos?|s\.?|\.)\s+(\d+(?:\s*(?:bis|ter|quater|quinquies|sexies|septies|octies))?(?:\s*(?:,|y|e)\s*\d+(?:\s*(?:bis|ter|quater|quinquies|sexies|septies|octies))?)*)\s+(?:de\s+(?:la|el|las|los)\s+|del\s+)?([A-ZÁÉÍÓÚÜÑa-záéíóúüñ]{2,}(?:\s+(?:de|del|la|el|los|las|[A-ZÁÉÍÓÚÜÑa-záéíóúüñ]{2,})){0,3})`)
+	rxArtNum = regexp.MustCompile(`(?i)\d+(?:\s*(?:bis|ter|quater|quinquies|sexies|septies|octies))?`)
 )
 
 // PageContext carries lightweight metadata about what the user is currently viewing.
@@ -48,15 +52,29 @@ type ContextBundle struct {
 	Sources     []SourceRef `json:"sources"`
 }
 
+type normCacheEntry struct {
+	idBoe  string
+	titulo string
+	ok     bool
+	exp    time.Time
+}
+
 // Tools provides direct SQLite RAG access over laws, articles, history, remisiones,
 // Supreme Court chronicles, sentencias and recent BOE updates.
 type Tools struct {
 	db     *db.DB
 	search *search.Service
+
+	mu        sync.RWMutex
+	normCache map[string]normCacheEntry
 }
 
 func NewTools(database *db.DB, searchSvc *search.Service) *Tools {
-	return &Tools{db: database, search: searchSvc}
+	return &Tools{
+		db:        database,
+		search:    searchSvc,
+		normCache: map[string]normCacheEntry{},
+	}
 }
 
 // Definitions returns the OpenAI-compatible function tool definitions exposed to the LLM.
@@ -169,58 +187,56 @@ func (t *Tools) Execute(ctx context.Context, name, rawArgs string, fallbackDate 
 		}
 		idBoe := strings.ToUpper(getString("id_boe"))
 		if idBoe != "" && rxBOEID.MatchString(idBoe) {
-			hits, err := t.search.InLaw(ctx, idBoe, q, fecha, 10)
+			hits, err := t.search.InLaw(ctx, idBoe, q, fecha, 8)
 			if err != nil {
-				return jsonErr(err.Error()), nil
+				return "ERROR: " + err.Error(), nil
 			}
-			var refs []SourceRef
-			for i, h := range hits {
-				if i < 6 {
-					refs = append(refs, SourceRef{
-						Kind:  "articulo",
-						Label: fmt.Sprintf("%s · %s", idBoe, h.ArtTitulo),
-						URL:   fmt.Sprintf("/l/%s/%s#art=%s", idBoe, h.BloqueSlug, h.NumArt),
-					})
+			if len(hits) == 0 {
+				if exp := expandLegalQuery(q); exp != "" {
+					hits, _ = t.search.InLaw(ctx, idBoe, exp, fecha, 8)
 				}
 			}
-			b, _ := json.Marshal(hits)
-			return string(b), refs
+			if len(hits) == 0 {
+				return fmt.Sprintf("Sin resultados en %s para %q.", idBoe, q), nil
+			}
+			var sb strings.Builder
+			var refs []SourceRef
+			fmt.Fprintf(&sb, "RESULTADOS EN %s (%d):\n", idBoe, len(hits))
+			for i, h := range hits {
+				if i >= 6 {
+					break
+				}
+				link := fmt.Sprintf("/l/%s/%s#art=%s", idBoe, h.BloqueSlug, h.NumArt)
+				if fecha != "" {
+					link += "&fecha=" + fecha
+				}
+				snip := truncateRunes(stripHTMLToPlain(string(h.SnippetHTML)), 260)
+				if snip != "" {
+					fmt.Fprintf(&sb, "- [%s · %s](%s): %s\n", idBoe, h.ArtTitulo, link, snip)
+				} else {
+					fmt.Fprintf(&sb, "- [%s · %s](%s)\n", idBoe, h.ArtTitulo, link)
+				}
+				refs = append(refs, SourceRef{
+					Kind:  "articulo",
+					Label: fmt.Sprintf("%s · %s", idBoe, h.ArtTitulo),
+					URL:   link,
+				})
+			}
+			return strings.TrimSpace(sb.String()), refs
 		}
 
-		res, err := t.search.Global(ctx, q, ambito, fecha, 10)
+		res, err := t.search.Global(ctx, q, ambito, fecha, 8)
 		if err != nil {
-			return jsonErr(err.Error()), nil
+			return "ERROR: " + err.Error(), nil
 		}
-		var refs []SourceRef
-		if res.DirectHit != nil {
-			refs = append(refs, SourceRef{
-				Kind:  "articulo",
-				Label: fmt.Sprintf("%s · %s", res.DirectHit.IDBOE, res.DirectHit.ArtTitulo),
-				URL:   fmt.Sprintf("/l/%s/%s#art=%s", res.DirectHit.IDBOE, res.DirectHit.BloqueSlug, res.DirectHit.NumArt),
-			})
-		}
-		for i, a := range res.Articulos {
-			if i >= 6 {
-				break
+		if res.DirectHit == nil && len(res.Articulos) < 2 && len(res.Normas) == 0 {
+			if exp := expandLegalQuery(q); exp != "" {
+				if res2, err2 := t.search.Global(ctx, exp, ambito, fecha, 8); err2 == nil && (len(res2.Articulos) > len(res.Articulos) || len(res2.Normas) > 0) {
+					res = res2
+				}
 			}
-			refs = append(refs, SourceRef{
-				Kind:  "articulo",
-				Label: fmt.Sprintf("%s · %s", a.IDBOE, a.ArtTitulo),
-				URL:   fmt.Sprintf("/l/%s/%s#art=%s", a.IDBOE, a.BloqueSlug, a.NumArt),
-			})
 		}
-		for i, n := range res.Normas {
-			if i >= 4 {
-				break
-			}
-			refs = append(refs, SourceRef{
-				Kind:  "ley",
-				Label: fmt.Sprintf("%s (%s)", truncateRunes(n.Titulo, 65), n.IDBOE),
-				URL:   fmt.Sprintf("/l/%s/title1", n.IDBOE),
-			})
-		}
-		b, _ := json.Marshal(res)
-		return truncateRunes(string(b), 12000), refs
+		return formatGlobalSearchCompact(res, fecha)
 
 	case "leer_articulos":
 		ley := getString("ley")
@@ -250,34 +266,67 @@ func (t *Tools) Execute(ctx context.Context, name, rawArgs string, fallbackDate 
 		q := getString("query")
 		res, err := t.search.Global(ctx, q, "all", "", 8)
 		if err != nil {
-			return jsonErr(err.Error()), nil
+			return "ERROR: " + err.Error(), nil
 		}
+		if len(res.Juris) == 0 && len(res.Sentencias) == 0 {
+			if exp := expandLegalQuery(q); exp != "" {
+				if res2, err2 := t.search.Global(ctx, exp, "all", "", 8); err2 == nil {
+					res = res2
+				}
+			}
+		}
+		var sb strings.Builder
 		var refs []SourceRef
-		for i, j := range res.Juris {
-			if i >= 5 {
-				break
+		if len(res.Juris) > 0 {
+			sb.WriteString("CRÓNICAS DEL TRIBUNAL SUPREMO:\n")
+			for i, j := range res.Juris {
+				if i >= 5 {
+					break
+				}
+				link := "/jurisprudencia/" + j.ID
+				snip := truncateRunes(stripHTMLToPlain(string(j.SnippetHTML)), 260)
+				fmt.Fprintf(&sb, "- [Crónica %s (%s) · %s](%s)", j.Anio, j.Sala, truncateRunes(j.Titulo, 70), link)
+				if j.ECLI != "" {
+					fmt.Fprintf(&sb, " [%s]", j.ECLI)
+				}
+				if snip != "" {
+					fmt.Fprintf(&sb, ": %s", snip)
+				}
+				sb.WriteString("\n")
+				refs = append(refs, SourceRef{
+					Kind:  "juris",
+					Label: fmt.Sprintf("Crónica %s (%s) · %s", j.Anio, j.Sala, truncateRunes(j.Titulo, 55)),
+					URL:   link,
+				})
 			}
-			refs = append(refs, SourceRef{
-				Kind:  "juris",
-				Label: fmt.Sprintf("Crónica %s (%s) · %s", j.Anio, j.Sala, truncateRunes(j.Titulo, 55)),
-				URL:   "/jurisprudencia/" + j.ID,
-			})
 		}
-		for i, sn := range res.Sentencias {
-			if i >= 5 {
-				break
+		if len(res.Sentencias) > 0 {
+			if sb.Len() > 0 {
+				sb.WriteString("\n")
 			}
-			refs = append(refs, SourceRef{
-				Kind:  "sentencia",
-				Label: fmt.Sprintf("%s · %s", sn.ECLI, truncateRunes(sn.Titulo, 55)),
-				URL:   "/sentencias/" + sn.ID,
-			})
+			sb.WriteString("SENTENCIAS INDEXADAS:\n")
+			for i, sn := range res.Sentencias {
+				if i >= 5 {
+					break
+				}
+				link := "/sentencias/" + sn.ID
+				snip := truncateRunes(stripHTMLToPlain(string(sn.SnippetHTML)), 260)
+				fmt.Fprintf(&sb, "- [%s · %s](%s) (%s, %s)", sn.ECLI, truncateRunes(sn.Titulo, 70), link, sn.Organo, boe.FormatDateHuman(sn.Fecha))
+				if snip != "" {
+					fmt.Fprintf(&sb, ": %s", snip)
+				}
+				sb.WriteString("\n")
+				refs = append(refs, SourceRef{
+					Kind:  "sentencia",
+					Label: fmt.Sprintf("%s · %s", sn.ECLI, truncateRunes(sn.Titulo, 55)),
+					URL:   link,
+				})
+			}
 		}
-		b, _ := json.Marshal(map[string]any{
-			"jurisprudencia_ts": res.Juris,
-			"sentencias":        res.Sentencias,
-		})
-		return truncateRunes(string(b), 9000), refs
+		if sb.Len() == 0 {
+			return fmt.Sprintf("No hay Crónicas TS ni sentencias indexadas en la base de datos local para %q.", q), nil
+		}
+		return strings.TrimSpace(sb.String()), refs
 
 	case "consultar_novedades":
 		limit := 15
@@ -287,15 +336,86 @@ func (t *Tools) Execute(ctx context.Context, name, rawArgs string, fallbackDate 
 		return t.GetNovedades(ctx, limit)
 
 	default:
-		return jsonErr("herramienta desconocida: " + name), nil
+		return "ERROR: herramienta desconocida: " + name, nil
 	}
 }
 
+func formatGlobalSearchCompact(res search.GlobalResult, fecha string) (string, []SourceRef) {
+	var sb strings.Builder
+	var refs []SourceRef
+	if res.DirectHit != nil {
+		d := res.DirectHit
+		link := fmt.Sprintf("/l/%s/%s#art=%s", d.IDBOE, d.BloqueSlug, d.NumArt)
+		if fecha != "" {
+			link += "&fecha=" + fecha
+		}
+		snip := truncateRunes(stripHTMLToPlain(string(d.SnippetHTML)), 280)
+		fmt.Fprintf(&sb, "COINCIDENCIA DIRECTA: [%s · %s](%s) (%s)\n", d.IDBOE, d.ArtTitulo, link, truncateRunes(d.NormaTitulo, 60))
+		if snip != "" {
+			fmt.Fprintf(&sb, "  %s\n", snip)
+		}
+		refs = append(refs, SourceRef{
+			Kind:  "articulo",
+			Label: fmt.Sprintf("%s · %s", d.IDBOE, d.ArtTitulo),
+			URL:   link,
+		})
+	}
+	if len(res.Normas) > 0 {
+		sb.WriteString("NORMAS COINCIDENTES:\n")
+		for i, n := range res.Normas {
+			if i >= 4 {
+				break
+			}
+			estado := "VIGENTE"
+			if n.EstatusDerogacion == "S" {
+				estado = "DEROGADA"
+			} else if n.EstatusAnulacion == "S" {
+				estado = "ANULADA"
+			}
+			link := fmt.Sprintf("/l/%s/title1", n.IDBOE)
+			if fecha != "" {
+				link += "?fecha=" + fecha
+			}
+			fmt.Fprintf(&sb, "- [%s (%s)](%s) | %s | %s | %s\n", truncateRunes(n.Titulo, 75), n.IDBOE, link, n.Rango, n.Ambito, estado)
+			refs = append(refs, SourceRef{
+				Kind:  "ley",
+				Label: fmt.Sprintf("%s (%s)", truncateRunes(n.Titulo, 65), n.IDBOE),
+				URL:   link,
+			})
+		}
+	}
+	if len(res.Articulos) > 0 {
+		sb.WriteString("ARTÍCULOS COINCIDENTES:\n")
+		for i, a := range res.Articulos {
+			if i >= 6 {
+				break
+			}
+			link := fmt.Sprintf("/l/%s/%s#art=%s", a.IDBOE, a.BloqueSlug, a.NumArt)
+			if fecha != "" {
+				link += "&fecha=" + fecha
+			}
+			snip := truncateRunes(stripHTMLToPlain(string(a.SnippetHTML)), 220)
+			fmt.Fprintf(&sb, "- [%s · %s](%s) — %s\n", a.IDBOE, a.ArtTitulo, link, snip)
+			refs = append(refs, SourceRef{
+				Kind:  "articulo",
+				Label: fmt.Sprintf("%s · %s", a.IDBOE, a.ArtTitulo),
+				URL:   link,
+			})
+		}
+	}
+	if sb.Len() == 0 {
+		return fmt.Sprintf("Sin resultados en legislación consolidada para %q.", res.Query), nil
+	}
+	return strings.TrimSpace(sb.String()), refs
+}
+
 // BuildPageContext loads authoritative DB content for what the user is currently viewing.
+// It intentionally avoids polluting the prompt with scraped UI HTML/buttons.
 func (t *Tools) BuildPageContext(ctx context.Context, pc PageContext) ContextBundle {
 	var bundle ContextBundle
 	var sb strings.Builder
 	fecha := sanitizeDate(pc.Fecha)
+	hasAuthoritativeDB := false
 
 	if pc.IDBOE != "" && rxBOEID.MatchString(pc.IDBOE) {
 		idBoe := strings.ToUpper(pc.IDBOE)
@@ -304,15 +424,16 @@ func (t *Tools) BuildPageContext(ctx context.Context, pc PageContext) ContextBun
 			`SELECT titulo, rango, ambito, estatus_derogacion, fecha_actualizacion_boe FROM normas WHERE id_boe = ?`, idBoe).
 			Scan(&titulo, &rango, &ambito, &eDer, &fAct)
 		if err == nil {
+			hasAuthoritativeDB = true
 			estado := "VIGENTE"
 			if eDer == "S" {
 				estado = "DEROGADA"
 			}
 			bundle.Summary = fmt.Sprintf("%s (%s)", truncateRunes(titulo, 55), idBoe)
-			fmt.Fprintf(&sb, "NORMA QUE ESTÁ VIENDO EL USUARIO:\n- ID BOE: %s\n- Título: %s\n- Rango: %s | Ámbito: %s | Estado: %s | Actualizada BOE: %s\n",
-				idBoe, titulo, rango, ambito, estado, boe.FormatDateHuman(fAct))
+			fmt.Fprintf(&sb, "NORMA EN PANTALLA: %s (%s)\nRango: %s | Ámbito: %s | Estado: %s | Actualizada BOE: %s\n",
+				titulo, idBoe, rango, ambito, estado, boe.FormatDateHuman(fAct))
 			if fecha != "" {
-				fmt.Fprintf(&sb, "- Fecha Máquina del Tiempo activa: %s\n", fecha)
+				fmt.Fprintf(&sb, "Máquina del Tiempo activa: %s\n", fecha)
 			}
 			bundle.Sources = append(bundle.Sources, SourceRef{
 				Kind:  "ley",
@@ -324,31 +445,28 @@ func (t *Tools) BuildPageContext(ctx context.Context, pc PageContext) ContextBun
 			if pc.ArtSlug != "" {
 				artSlug := strings.TrimSpace(pc.ArtSlug)
 				numArt := strings.TrimPrefix(normalizeArtSlug(artSlug), "art-")
-				out, artRefs := t.ReadArticles(ctx, idBoe, []string{numArt}, fecha, false)
-				if strings.Contains(out, `"error"`) && !strings.EqualFold(artSlug, numArt) {
-					// Retry with original slug (e.g. dispositions like da-1, dt-2, df-1)
-					out2, artRefs2 := t.ReadArticles(ctx, idBoe, []string{artSlug}, fecha, false)
-					if !strings.Contains(out2, `"error"`) {
-						out, artRefs = out2, artRefs2
+				res, artRefs := t.readArticlesStructured(ctx, idBoe, []string{numArt}, fecha, false, 3000)
+				if res.foundCount == 0 && !strings.EqualFold(artSlug, numArt) {
+					res2, artRefs2 := t.readArticlesStructured(ctx, idBoe, []string{artSlug}, fecha, false, 3000)
+					if res2.foundCount > 0 {
+						res, artRefs = res2, artRefs2
 					}
 				}
-				if !strings.Contains(out, `"error"`) {
-					fmt.Fprintf(&sb, "\nARTÍCULO ENFOCADO EN PANTALLA:\n%s\n", truncateRunes(out, 4500))
+				if res.foundCount > 0 {
+					fmt.Fprintf(&sb, "\nARTÍCULO ENFOCADO EN PANTALLA:\n%s\n", res.text)
 					bundle.Summary = fmt.Sprintf("%s · Art. %s", truncateRunes(titulo, 38), numArt)
 					bundle.Sources = append(bundle.Sources, artRefs...)
 					loadedArt = true
 				}
 			}
-			// If no specific article was matched (or user hasn't scrolled to one), load the first
-			// few articles of the active block so the AI always has real normative text in context.
 			if !loadedArt {
 				var q string
 				var qArgs []any
 				if blk := safeBloque(pc.Bloque); blk != "" && blk != "completa" && blk != "pdf" {
-					q = `SELECT slug, titulo, derogado, markdown_vigente FROM articulos WHERE id_boe = ? AND bloque_slug = ? ORDER BY orden ASC LIMIT 4`
+					q = `SELECT slug, titulo, derogado, markdown_vigente FROM articulos WHERE id_boe = ? AND bloque_slug = ? ORDER BY orden ASC LIMIT 3`
 					qArgs = []any{idBoe, blk}
 				} else {
-					q = `SELECT slug, titulo, derogado, markdown_vigente FROM articulos WHERE id_boe = ? ORDER BY orden ASC LIMIT 4`
+					q = `SELECT slug, titulo, derogado, markdown_vigente FROM articulos WHERE id_boe = ? ORDER BY orden ASC LIMIT 3`
 					qArgs = []any{idBoe}
 				}
 				if rows, err := t.db.SQL().QueryContext(ctx, q, qArgs...); err == nil {
@@ -358,31 +476,41 @@ func (t *Tools) BuildPageContext(ctx context.Context, pc PageContext) ContextBun
 						var der int
 						var mdRaw []byte
 						if rows.Scan(&slug, &atit, &der, &mdRaw) == nil {
-							st := ""
+							st := "VIGENTE"
 							if der == 1 {
-								st = " [DEROGADO]"
+								st = "DEROGADO"
 							}
-							fmt.Fprintf(&excerpt, "\n- %s%s (%s):\n%s\n", atit, st, slug, truncateRunes(db.DecompressText(mdRaw), 900))
+							fmt.Fprintf(&excerpt, "\n- %s [%s]:\n%s\n", atit, st, truncateRunes(db.DecompressText(mdRaw), 850))
 						}
 					}
 					_ = rows.Close()
 					if excerpt.Len() > 0 {
-						fmt.Fprintf(&sb, "\nPRECEPTOS DEL BLOQUE ACTUAL (%s):\n%s\n", safeBloque(pc.Bloque), truncateRunes(excerpt.String(), 3800))
+						fmt.Fprintf(&sb, "\nPRECEPTOS DEL BLOQUE (%s):\n%s\n", safeBloque(pc.Bloque), strings.TrimSpace(excerpt.String()))
 					}
 				}
 			}
 		}
 	} else if pc.PageType == "search" && strings.TrimSpace(pc.Query) != "" {
+		hasAuthoritativeDB = true
 		bundle.Summary = fmt.Sprintf("Búsqueda: «%s»", truncateRunes(pc.Query, 40))
-		fmt.Fprintf(&sb, "El usuario está viendo los resultados de búsqueda para: %q\n", pc.Query)
+		fmt.Fprintf(&sb, "El usuario está viendo resultados de búsqueda para: %q\n", pc.Query)
+		if res, err := t.search.Global(ctx, pc.Query, pc.Ambito, fecha, 5); err == nil {
+			txt, refs := formatGlobalSearchCompact(res, fecha)
+			if txt != "" {
+				fmt.Fprintf(&sb, "\n%s\n", txt)
+				bundle.Sources = append(bundle.Sources, refs...)
+			}
+		}
 	} else if pc.PageType == "novedades" {
+		hasAuthoritativeDB = true
 		bundle.Summary = "Novedades legislativas"
-		novJSON, refs := t.GetNovedades(ctx, 10)
-		fmt.Fprintf(&sb, "El usuario está viendo la página de Novedades normativas (últimos 30 días):\n%s\n", truncateRunes(novJSON, 3000))
+		novTxt, refs := t.GetNovedades(ctx, 10)
+		fmt.Fprintf(&sb, "Novedades normativas recientes (últimos 30 días):\n%s\n", novTxt)
 		bundle.Sources = append(bundle.Sources, refs...)
 	} else if pc.PageType == "tablon" {
+		hasAuthoritativeDB = true
 		bundle.Summary = "Tablón de reformas"
-		fmt.Fprintf(&sb, "El usuario está viendo el Tablón cronológico de cambios normativos.\n")
+		sb.WriteString("El usuario está viendo el Tablón cronológico de cambios normativos.\n")
 	} else if pc.PageType == "jurisprudencia" && strings.TrimSpace(pc.JurisID) != "" {
 		var anio, sala, ecli, titulo, idea string
 		var mdRaw []byte
@@ -390,9 +518,10 @@ func (t *Tools) BuildPageContext(ctx context.Context, pc PageContext) ContextBun
 			`SELECT anio, sala, ecli, titulo, idea_clave, markdown FROM jurisprudencia_notas WHERE id = ?`, pc.JurisID).
 			Scan(&anio, &sala, &ecli, &titulo, &idea, &mdRaw)
 		if err == nil {
+			hasAuthoritativeDB = true
 			bundle.Summary = fmt.Sprintf("Crónica %s (%s)", ecli, sala)
-			fmt.Fprintf(&sb, "NOTA DE JURISPRUDENCIA TS EN PANTALLA:\n- ECLI: %s | Año: %s | Sala: %s\n- Título: %s\n- Idea clave: %s\n- Extracto:\n%s\n",
-				ecli, anio, sala, titulo, idea, truncateRunes(db.DecompressText(mdRaw), 3200))
+			fmt.Fprintf(&sb, "CRÓNICA TS EN PANTALLA: %s | Año: %s | Sala: %s\nTítulo: %s\nIdea clave: %s\nExtracto:\n%s\n",
+				ecli, anio, sala, titulo, idea, truncateRunes(db.DecompressText(mdRaw), 2600))
 			bundle.Sources = append(bundle.Sources, SourceRef{
 				Kind:  "juris",
 				Label: fmt.Sprintf("Crónica %s (%s) · %s", anio, sala, truncateRunes(titulo, 55)),
@@ -406,9 +535,10 @@ func (t *Tools) BuildPageContext(ctx context.Context, pc PageContext) ContextBun
 			`SELECT ecli, roj, organo, titulo, markdown FROM sentencias WHERE id = ?`, pc.SentenciaID).
 			Scan(&ecli, &roj, &organo, &titulo, &mdRaw)
 		if err == nil {
+			hasAuthoritativeDB = true
 			bundle.Summary = fmt.Sprintf("Sentencia %s", ecli)
-			fmt.Fprintf(&sb, "SENTENCIA QUE ESTÁ VIENDO EL USUARIO:\n- ECLI: %s | ROJ: %s | Órgano: %s\n- Título: %s\n- Extracto:\n%s\n",
-				ecli, roj, organo, titulo, truncateRunes(db.DecompressText(mdRaw), 3500))
+			fmt.Fprintf(&sb, "SENTENCIA EN PANTALLA: %s | ROJ: %s | Órgano: %s\nTítulo: %s\nExtracto:\n%s\n",
+				ecli, roj, organo, titulo, truncateRunes(db.DecompressText(mdRaw), 2800))
 			bundle.Sources = append(bundle.Sources, SourceRef{
 				Kind:  "sentencia",
 				Label: fmt.Sprintf("%s · %s", ecli, truncateRunes(titulo, 55)),
@@ -417,29 +547,107 @@ func (t *Tools) BuildPageContext(ctx context.Context, pc PageContext) ContextBun
 		}
 	}
 
-	if sel := strings.TrimSpace(pc.SelectedText); sel != "" {
-		fmt.Fprintf(&sb, "\nFRAGMENTO SELECCIONADO POR EL USUARIO:\n\"\"\"\n%s\n\"\"\"\n", truncateRunes(sel, 2200))
+	if sel := stripHTMLToPlain(pc.SelectedText); sel != "" {
+		fmt.Fprintf(&sb, "\nFRAGMENTO SELECCIONADO POR EL USUARIO:\n\"\"\"\n%s\n\"\"\"\n", truncateRunes(sel, 2000))
 	}
-	if vis := strings.TrimSpace(pc.VisibleText); vis != "" && (pc.ArtSlug == "" || sb.Len() < 400) {
-		fmt.Fprintf(&sb, "\nEXTRACTO VISIBLE EN PANTALLA:\n\"\"\"\n%s\n\"\"\"\n", truncateRunes(vis, 2400))
+	// Only fall back to client VisibleText when DB context could NOT be loaded.
+	if !hasAuthoritativeDB {
+		if vis := stripHTMLToPlain(pc.VisibleText); vis != "" {
+			fmt.Fprintf(&sb, "\nEXTRACTO VISIBLE EN PANTALLA:\n\"\"\"\n%s\n\"\"\"\n", truncateRunes(vis, 1800))
+		}
 	}
 
 	bundle.ContextText = strings.TrimSpace(sb.String())
 	return bundle
 }
 
-// ResolveNormID finds a norm's BOE ID and title by exact ID, alias, or title search.
+// PreloadForQuery returns authoritative article text for BYOK clients so they do not hallucinate.
+func (t *Tools) PreloadForQuery(ctx context.Context, pc *PageContext, question string, limit int) ContextBundle {
+	if limit <= 0 || limit > 6 {
+		limit = 4
+	}
+	var parts []string
+	var refs []SourceRef
+	seen := map[string]bool{}
+	addRef := func(in []SourceRef) {
+		for _, r := range in {
+			if r.URL != "" && !seen[r.URL] {
+				seen[r.URL] = true
+				refs = append(refs, r)
+			}
+		}
+	}
+	fecha := ""
+	summary := ""
+	if pc != nil {
+		fecha = sanitizeDate(pc.Fecha)
+		cb := t.BuildPageContext(ctx, *pc)
+		if cb.ContextText != "" {
+			parts = append(parts, cb.ContextText)
+			summary = cb.Summary
+			addRef(cb.Sources)
+		}
+	}
+	if q := strings.TrimSpace(question); q != "" {
+		if preTxt, preRefs := t.PreloadCitations(ctx, q, fecha); preTxt != "" {
+			parts = append(parts, "ARTÍCULOS CITADOS EN LA PREGUNTA:\n"+preTxt)
+			addRef(preRefs)
+		} else if res, err := t.search.Global(ctx, q, "", fecha, limit); err == nil {
+			if len(res.Articulos) > 0 {
+				var blocks []string
+				for i, a := range res.Articulos {
+					if i >= 3 {
+						break
+					}
+					artRes, artRefs := t.readArticlesStructured(ctx, a.IDBOE, []string{a.NumArt}, fecha, false, 1400)
+					if artRes.foundCount > 0 {
+						blocks = append(blocks, artRes.text)
+						addRef(artRefs)
+					}
+				}
+				if len(blocks) > 0 {
+					parts = append(parts, "ARTÍCULOS RELEVANTES (FTS5):\n"+strings.Join(blocks, "\n\n"))
+				}
+			}
+		}
+	}
+	return ContextBundle{
+		Summary:     summary,
+		ContextText: strings.Join(parts, "\n\n"),
+		Sources:     refs,
+	}
+}
+
+// ResolveNormID finds a norm's BOE ID and title by exact ID, alias, or title search (with TTL cache).
 func (t *Tools) ResolveNormID(ctx context.Context, raw string) (idBoe, titulo string, ok bool) {
 	clean := strings.TrimSpace(raw)
 	if clean == "" {
 		return "", "", false
 	}
+	cacheKey := strings.ToLower(boe.StripAccents(clean))
+	t.mu.RLock()
+	if ent, hit := t.normCache[cacheKey]; hit && time.Now().Before(ent.exp) {
+		t.mu.RUnlock()
+		return ent.idBoe, ent.titulo, ent.ok
+	}
+	t.mu.RUnlock()
+
+	store := func(id, tit string, found bool) (string, string, bool) {
+		t.mu.Lock()
+		if len(t.normCache) > 512 {
+			t.normCache = map[string]normCacheEntry{}
+		}
+		t.normCache[cacheKey] = normCacheEntry{idBoe: id, titulo: tit, ok: found, exp: time.Now().Add(10 * time.Minute)}
+		t.mu.Unlock()
+		return id, tit, found
+	}
+
 	if rxBOEID.MatchString(clean) {
 		id := strings.ToUpper(clean)
 		if err := t.db.SQL().QueryRowContext(ctx, `SELECT titulo FROM normas WHERE id_boe = ?`, id).Scan(&titulo); err == nil {
-			return id, titulo, true
+			return store(id, titulo, true)
 		}
-		return id, id, true
+		return store(id, id, true)
 	}
 
 	norm := strings.Join(strings.Fields(boe.StripAccents(clean)), " ")
@@ -452,48 +660,43 @@ func (t *Tools) ResolveNormID(ctx context.Context, raw string) (idBoe, titulo st
 		 ORDER BY n.relevancia DESC, n.total_articulos DESC
 		 LIMIT 1`, norm).Scan(&idBoe, &titulo)
 	if err == nil && idBoe != "" {
-		return idBoe, titulo, true
+		return store(idBoe, titulo, true)
 	}
 
 	// 2. Fallback to FTS5 norm search
 	res, err := t.search.Global(ctx, clean, "all", "", 3)
 	if err == nil && len(res.Normas) > 0 {
-		return res.Normas[0].IDBOE, res.Normas[0].Titulo, true
+		return store(res.Normas[0].IDBOE, res.Normas[0].Titulo, true)
 	}
-	return "", "", false
+	return store("", "", false)
 }
 
-// ReadArticles loads one or more articles directly from SQLite, respecting Time Machine fecha.
-func (t *Tools) ReadArticles(ctx context.Context, ley string, articulos []string, fecha string, incluirHistorial bool) (string, []SourceRef) {
+type readArticlesResult struct {
+	text       string
+	foundCount int
+	errMsg     string
+}
+
+func (t *Tools) readArticlesStructured(ctx context.Context, ley string, articulos []string, fecha string, incluirHistorial bool, perArtMax int) (readArticlesResult, []SourceRef) {
 	idBoe, titulo, ok := t.ResolveNormID(ctx, ley)
 	if !ok {
-		return jsonErr(fmt.Sprintf("no se encontró ninguna norma coincidente con %q", ley)), nil
+		return readArticlesResult{errMsg: fmt.Sprintf("no se encontró ninguna norma coincidente con %q", ley)}, nil
 	}
 	if len(articulos) == 0 {
-		return jsonErr("debes indicar al menos un número de artículo"), nil
+		return readArticlesResult{errMsg: "debes indicar al menos un número de artículo"}, nil
 	}
 	if len(articulos) > 6 {
 		articulos = articulos[:6]
 	}
-
-	type artOut struct {
-		Norma          string `json:"norma"`
-		IDBOE          string `json:"id_boe"`
-		Articulo       string `json:"articulo"`
-		Slug           string `json:"slug"`
-		Estado         string `json:"estado"`
-		ProximaVig     string `json:"proxima_vigencia,omitempty"`
-		NotaMod        string `json:"nota_mod,omitempty"`
-		Enlace         string `json:"enlace"`
-		CitaMarkdown   string `json:"cita_markdown"`
-		Texto          string `json:"texto"`
-		Historial      string `json:"historial_reformas,omitempty"`
-		FechaAplicada  string `json:"fecha_aplicada,omitempty"`
-		Error          string `json:"error,omitempty"`
+	if perArtMax <= 0 {
+		perArtMax = 2200
 	}
 
-	var results []artOut
+	var sb strings.Builder
 	var refs []SourceRef
+	found := 0
+
+	fmt.Fprintf(&sb, "NORMA: %s (%s)\n", truncateRunes(titulo, 85), idBoe)
 
 	for _, rawArt := range articulos {
 		slug := normalizeArtSlug(rawArt)
@@ -510,21 +713,30 @@ func (t *Tools) ReadArticles(ctx context.Context, ley string, articulos []string
 			 LIMIT 1`, idBoe, slug).
 			Scan(&artID, &bloqueSlug, &artTitle, &derogado, &proxVig, &notaMod, &tieneHist, &mdRaw)
 		if err != nil {
-			results = append(results, artOut{
-				Norma:    titulo,
-				IDBOE:    idBoe,
-				Articulo: rawArt,
-				Error:    fmt.Sprintf("artículo %s no localizado en %s", rawArt, idBoe),
-			})
+			// Fallback for dispositions stored without "art-" prefix (e.g. da-1, dt-2, df-1)
+			altSlug := strings.ToLower(strings.TrimSpace(boe.StripAccents(rawArt)))
+			err = t.db.SQL().QueryRowContext(ctx,
+				`SELECT id, bloque_slug, titulo, derogado, proxima_vigencia, nota_mod, tiene_historial, markdown_vigente
+				 FROM articulos
+				 WHERE id_boe = ? AND slug = ?
+				 LIMIT 1`, idBoe, altSlug).
+				Scan(&artID, &bloqueSlug, &artTitle, &derogado, &proxVig, &notaMod, &tieneHist, &mdRaw)
+			if err == nil {
+				slug = altSlug
+				num = altSlug
+			}
+		}
+		if err != nil {
+			fmt.Fprintf(&sb, "\n- Art. %s: no localizado en %s\n", rawArt, idBoe)
 			continue
 		}
 
+		found++
 		texto := db.DecompressText(mdRaw)
 		estado := "VIGENTE"
 		if derogado == 1 {
 			estado = "DEROGADO"
 		}
-		fechaApplied := ""
 
 		// Time Machine: select version active at `fecha` if provided.
 		if fecha != "" && rxSafeDate.MatchString(fecha) {
@@ -543,8 +755,9 @@ func (t *Tools) ReadArticles(ctx context.Context, ley string, articulos []string
 			if verErr == nil && len(verMD) > 0 {
 				texto = db.DecompressText(verMD)
 				notaMod = vNota
-				fechaApplied = fecha
-				estado = "HISTORICO_EN_FECHA"
+				estado = "HISTORICO_EN_" + fecha
+			} else {
+				estado = "SIN_VERSION_HISTORICA_EN_" + fecha + " (mostrando redacción actual)"
 			}
 		}
 
@@ -552,21 +765,15 @@ func (t *Tools) ReadArticles(ctx context.Context, ley string, articulos []string
 		if fecha != "" {
 			enlace += "&fecha=" + fecha
 		}
-		cita := fmt.Sprintf("[%s (%s) · %s](%s)", truncateRunes(titulo, 50), idBoe, artTitle, enlace)
 
-		out := artOut{
-			Norma:         titulo,
-			IDBOE:         idBoe,
-			Articulo:      artTitle,
-			Slug:          slug,
-			Estado:        estado,
-			ProximaVig:    proxVig,
-			NotaMod:       notaMod,
-			Enlace:        enlace,
-			CitaMarkdown:  cita,
-			Texto:         truncateRunes(texto, 3600),
-			FechaAplicada: fechaApplied,
+		fmt.Fprintf(&sb, "\n[%s | %s | %s]\n", artTitle, estado, enlace)
+		if proxVig != "" {
+			fmt.Fprintf(&sb, "ALERTA REFORMA PENDIENTE (vacatio legis): en vigor desde %s\n", boe.FormatDateHuman(proxVig))
 		}
+		if strings.TrimSpace(notaMod) != "" {
+			fmt.Fprintf(&sb, "Nota: %s\n", truncateRunes(strings.TrimSpace(notaMod), 240))
+		}
+		fmt.Fprintf(&sb, "%s\n", truncateRunes(strings.TrimSpace(texto), perArtMax))
 
 		if incluirHistorial && tieneHist == 1 {
 			rows, hErr := t.db.SQL().QueryContext(ctx,
@@ -574,23 +781,26 @@ func (t *Tools) ReadArticles(ctx context.Context, ley string, articulos []string
 				 FROM articulo_versiones
 				 WHERE articulo_id = ? AND es_actual = 0
 				 ORDER BY orden DESC
-				 LIMIT 4`, artID)
+				 LIMIT 3`, artID)
 			if hErr == nil {
 				var hParts []string
 				for rows.Next() {
 					var d, h, n string
 					var hm []byte
 					if rows.Scan(&d, &h, &n, &hm) == nil {
-						hParts = append(hParts, fmt.Sprintf("[%s → %s | %s]\n%s",
-							boe.FormatDateHuman(d), boe.FormatDateHuman(h), n, truncateRunes(db.DecompressText(hm), 700)))
+						hParts = append(hParts, fmt.Sprintf("  - [%s → %s | %s]: %s",
+							boe.FormatDateHuman(d), boe.FormatDateHuman(h), truncateRunes(n, 100), truncateRunes(strings.TrimSpace(db.DecompressText(hm)), 550)))
 					}
 				}
 				_ = rows.Close()
-				out.Historial = strings.Join(hParts, "\n---\n")
+				if len(hParts) > 0 {
+					sb.WriteString("HISTORIAL:\n")
+					sb.WriteString(strings.Join(hParts, "\n"))
+					sb.WriteString("\n")
+				}
 			}
 		}
 
-		results = append(results, out)
 		refs = append(refs, SourceRef{
 			Kind:  "articulo",
 			Label: fmt.Sprintf("%s · %s", idBoe, artTitle),
@@ -598,89 +808,99 @@ func (t *Tools) ReadArticles(ctx context.Context, ley string, articulos []string
 		})
 	}
 
-	b, _ := json.Marshal(map[string]any{
-		"norma":     titulo,
-		"id_boe":    idBoe,
-		"articulos": results,
-	})
-	return truncateRunes(string(b), 14000), refs
+	return readArticlesResult{
+		text:       strings.TrimSpace(sb.String()),
+		foundCount: found,
+	}, refs
 }
 
-// GetConcordancias retrieves incoming and outgoing article/norm cross-references.
+// ReadArticles loads one or more articles directly from SQLite in compact Markdown, respecting Time Machine fecha.
+func (t *Tools) ReadArticles(ctx context.Context, ley string, articulos []string, fecha string, incluirHistorial bool) (string, []SourceRef) {
+	perArt := 2200
+	if len(articulos) >= 4 {
+		perArt = 1500
+	}
+	res, refs := t.readArticlesStructured(ctx, ley, articulos, fecha, incluirHistorial, perArt)
+	if res.errMsg != "" {
+		return "ERROR: " + res.errMsg, nil
+	}
+	return res.text, refs
+}
+
+// GetConcordancias retrieves incoming and outgoing article/norm cross-references in compact format.
 func (t *Tools) GetConcordancias(ctx context.Context, ley, articulo string) (string, []SourceRef) {
 	idBoe, titulo, ok := t.ResolveNormID(ctx, ley)
 	if !ok {
-		return jsonErr(fmt.Sprintf("no se encontró ninguna norma coincidente con %q", ley)), nil
+		return fmt.Sprintf("ERROR: no se encontró ninguna norma coincidente con %q", ley), nil
 	}
 	slug := normalizeArtSlug(articulo)
 
-	type remItem struct {
-		IDBOE  string `json:"id_boe"`
-		Art    string `json:"articulo"`
-		Bloque string `json:"bloque"`
-		Texto  string `json:"texto"`
-		Enlace string `json:"enlace"`
-	}
-	var salientes, entrantes []remItem
+	var sb strings.Builder
 	var refs []SourceRef
+	fmt.Fprintf(&sb, "CONCORDANCIAS DE %s (%s) · %s:\n", truncateRunes(titulo, 65), idBoe, slug)
 
+	salCount := 0
 	rows, err := t.db.SQL().QueryContext(ctx,
 		`SELECT r.destino_id_boe, r.destino_art_slug, COALESCE(a.bloque_slug, 'title1'), r.texto
 		 FROM remisiones_articulos r
 		 LEFT JOIN articulos a ON a.id_boe = r.destino_id_boe AND a.slug = r.destino_art_slug
 		 WHERE r.origen_id_boe = ? AND r.origen_art_slug = ?
-		 LIMIT 12`, idBoe, slug)
+		 LIMIT 10`, idBoe, slug)
 	if err == nil {
+		var lines []string
 		for rows.Next() {
-			var it remItem
-			if rows.Scan(&it.IDBOE, &it.Art, &it.Bloque, &it.Texto) == nil {
-				it.Enlace = fmt.Sprintf("/l/%s/%s#art=%s", it.IDBOE, it.Bloque, strings.TrimPrefix(it.Art, "art-"))
-				salientes = append(salientes, it)
+			var dBOE, dArt, dBlk, txt string
+			if rows.Scan(&dBOE, &dArt, &dBlk, &txt) == nil {
+				link := fmt.Sprintf("/l/%s/%s#art=%s", dBOE, dBlk, strings.TrimPrefix(dArt, "art-"))
+				lines = append(lines, fmt.Sprintf("- [%s · %s](%s) (%s)", dBOE, dArt, link, truncateRunes(txt, 70)))
+				salCount++
 				if len(refs) < 5 {
-					refs = append(refs, SourceRef{Kind: "concordancia", Label: fmt.Sprintf("%s · %s", it.IDBOE, it.Art), URL: it.Enlace})
+					refs = append(refs, SourceRef{Kind: "concordancia", Label: fmt.Sprintf("%s · %s", dBOE, dArt), URL: link})
 				}
 			}
 		}
 		_ = rows.Close()
+		if len(lines) > 0 {
+			sb.WriteString("Cita a:\n")
+			sb.WriteString(strings.Join(lines, "\n"))
+			sb.WriteString("\n")
+		}
 	}
 
+	entCount := 0
 	rows2, err := t.db.SQL().QueryContext(ctx,
 		`SELECT r.origen_id_boe, r.origen_art_slug, COALESCE(a.bloque_slug, 'title1'), COALESCE(a.titulo, r.texto)
 		 FROM remisiones_articulos r
 		 LEFT JOIN articulos a ON a.id_boe = r.origen_id_boe AND a.slug = r.origen_art_slug
 		 WHERE r.destino_id_boe = ? AND r.destino_art_slug = ?
-		 LIMIT 12`, idBoe, slug)
+		 LIMIT 10`, idBoe, slug)
 	if err == nil {
+		var lines []string
 		for rows2.Next() {
-			var it remItem
-			if rows2.Scan(&it.IDBOE, &it.Art, &it.Bloque, &it.Texto) == nil {
-				it.Enlace = fmt.Sprintf("/l/%s/%s#art=%s", it.IDBOE, it.Bloque, strings.TrimPrefix(it.Art, "art-"))
-				entrantes = append(entrantes, it)
+			var oBOE, oArt, oBlk, txt string
+			if rows2.Scan(&oBOE, &oArt, &oBlk, &txt) == nil {
+				link := fmt.Sprintf("/l/%s/%s#art=%s", oBOE, oBlk, strings.TrimPrefix(oArt, "art-"))
+				lines = append(lines, fmt.Sprintf("- [%s · %s](%s) (%s)", oBOE, oArt, link, truncateRunes(txt, 70)))
+				entCount++
 			}
 		}
 		_ = rows2.Close()
+		if len(lines) > 0 {
+			sb.WriteString("Citado por:\n")
+			sb.WriteString(strings.Join(lines, "\n"))
+			sb.WriteString("\n")
+		}
 	}
 
-	b, _ := json.Marshal(map[string]any{
-		"norma":            titulo,
-		"id_boe":           idBoe,
-		"articulo":         slug,
-		"citas_salientes":  salientes,
-		"citado_por_otros": entrantes,
-	})
-	return string(b), refs
+	if salCount == 0 && entCount == 0 {
+		sb.WriteString("Sin concordancias registradas en la base de datos local.\n")
+	}
+	return strings.TrimSpace(sb.String()), refs
 }
 
-// GetNovedades returns recent BOE legislative updates and vacatio legis notices.
+// GetNovedades returns recent BOE legislative updates and vacatio legis notices in compact format.
 func (t *Tools) GetNovedades(ctx context.Context, limit int) (string, []SourceRef) {
-	type nov struct {
-		IDBOE  string `json:"id_boe"`
-		Titulo string `json:"titulo"`
-		Tipo   string `json:"tipo"`
-		Fecha  string `json:"fecha"`
-		Enlace string `json:"enlace"`
-	}
-	var list []nov
+	var sb strings.Builder
 	var refs []SourceRef
 
 	rows, err := t.db.SQL().QueryContext(ctx,
@@ -691,48 +911,54 @@ func (t *Tools) GetNovedades(ctx context.Context, limit int) (string, []SourceRe
 		 LIMIT ?`, limit)
 	if err == nil {
 		for rows.Next() {
-			var it nov
-			if rows.Scan(&it.IDBOE, &it.Titulo, &it.Tipo, &it.Fecha) == nil {
-				it.Fecha = boe.FormatDateHuman(it.Fecha)
-				it.Enlace = fmt.Sprintf("/l/%s/title1", it.IDBOE)
-				list = append(list, it)
+			var idBoe, titulo, tipo, fecha string
+			if rows.Scan(&idBoe, &titulo, &tipo, &fecha) == nil {
+				link := fmt.Sprintf("/l/%s/title1", idBoe)
+				fmt.Fprintf(&sb, "- %s | %s | [%s (%s)](%s)\n", boe.FormatDateHuman(fecha), tipo, truncateRunes(titulo, 75), idBoe, link)
 				if len(refs) < 5 {
 					refs = append(refs, SourceRef{
 						Kind:  "novedad",
-						Label: fmt.Sprintf("%s · %s", it.IDBOE, truncateRunes(it.Titulo, 50)),
-						URL:   it.Enlace,
+						Label: fmt.Sprintf("%s · %s", idBoe, truncateRunes(titulo, 50)),
+						URL:   link,
 					})
 				}
 			}
 		}
 		_ = rows.Close()
 	}
-	b, _ := json.Marshal(map[string]any{"novedades": list})
-	return string(b), refs
+	if sb.Len() == 0 {
+		return "No hay novedades recientes registradas.", nil
+	}
+	return strings.TrimSpace(sb.String()), refs
 }
 
-// PreloadCitations scans a question for direct article citations (e.g. "art. 138 CP")
+// PreloadCitations scans a question for direct article citations (e.g. "art. 138 CP", "art. 1902 del Código Civil")
 // and returns authoritative text snippets before the first LLM turn.
 func (t *Tools) PreloadCitations(ctx context.Context, question, fecha string) (string, []SourceRef) {
 	matches := rxCitas.FindAllStringSubmatch(question, 6)
 	if len(matches) == 0 {
 		return "", nil
 	}
-	rxNum := regexp.MustCompile(`(?i)\d+(?:\s*(?:bis|ter|quater|quinquies|sexies))?`)
 	grouped := map[string][]string{}
 	order := []string{}
-	stopLaws := map[string]bool{"del": true, "que": true, "los": true, "las": true, "una": true, "uno": true, "con": true, "por": true, "para": true, "este": true, "esta": true, "sobre": true}
+	stopLaws := map[string]bool{
+		"del": true, "que": true, "los": true, "las": true, "una": true, "uno": true,
+		"con": true, "por": true, "para": true, "este": true, "esta": true, "sobre": true,
+		"como": true, "pero": true, "cuyo": true, "cuya": true, "donde": true,
+	}
 
 	for _, m := range matches {
-		rawArts, law := m[1], strings.TrimSpace(m[2])
-		if stopLaws[strings.ToLower(law)] || len(law) < 2 {
+		rawArts, rawLaw := m[1], strings.TrimSpace(m[2])
+		// Trim trailing conversational stopwords from multi-word captures (e.g. "CE y el" -> "CE").
+		law := cleanLawCandidate(rawLaw, stopLaws)
+		if law == "" || stopLaws[strings.ToLower(law)] || len(law) < 2 {
 			continue
 		}
-		nums := rxNum.FindAllString(rawArts, 4)
+		nums := rxArtNum.FindAllString(rawArts, 4)
 		if len(nums) == 0 {
 			continue
 		}
-		k := strings.ToLower(law)
+		k := strings.ToLower(boe.StripAccents(law))
 		if _, exists := grouped[k]; !exists {
 			order = append(order, law)
 		}
@@ -747,13 +973,13 @@ func (t *Tools) PreloadCitations(ctx context.Context, question, fecha string) (s
 		if i >= 3 {
 			break
 		}
-		arts := uniqueStrings(grouped[strings.ToLower(law)])
+		arts := uniqueStrings(grouped[strings.ToLower(boe.StripAccents(law))])
 		if len(arts) > 4 {
 			arts = arts[:4]
 		}
-		out, r := t.ReadArticles(ctx, law, arts, fecha, false)
-		if !strings.Contains(out, `"error"`) || len(r) > 0 {
-			parts = append(parts, out)
+		res, r := t.readArticlesStructured(ctx, law, arts, fecha, false, 1800)
+		if res.foundCount > 0 {
+			parts = append(parts, res.text)
 			refs = append(refs, r...)
 		}
 	}
@@ -761,6 +987,19 @@ func (t *Tools) PreloadCitations(ctx context.Context, question, fecha string) (s
 		return "", nil
 	}
 	return strings.Join(parts, "\n\n"), refs
+}
+
+func cleanLawCandidate(raw string, stop map[string]bool) string {
+	words := strings.Fields(strings.TrimRight(raw, ".,;:?!()"))
+	for len(words) > 0 {
+		last := strings.ToLower(words[len(words)-1])
+		if stop[last] || last == "de" || last == "la" || last == "el" || last == "en" || last == "se" || last == "es" || last == "su" || last == "al" {
+			words = words[:len(words)-1]
+			continue
+		}
+		break
+	}
+	return strings.Join(words, " ")
 }
 
 func normalizeArtSlug(raw string) string {
