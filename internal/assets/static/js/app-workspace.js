@@ -356,6 +356,7 @@
     <div class="lex-rail-bottom">
       <button type="button" class="lex-bar-btn" id="lex-btn-bookmarks" title="Marcadores internos">${SVG.bookmark}<span class="lex-btn-text"> Marcadores</span></button>
       <button type="button" class="lex-bar-btn" id="lex-btn-pdf-dock" title="Descargas PDF en cola" hidden>${SVG.download}<span class="lex-bar-badge" id="lex-pdf-count">0</span></button>
+      <button type="button" class="lex-bar-btn lex-pwa-btn" id="lex-pwa-badge" title="Estado offline y favoritas" hidden></button>
       <button type="button" class="lex-bar-btn" id="lex-btn-account" title="Cuenta Telegram">${SVG.user}<span class="lex-btn-text"> Cuenta</span></button>
     </div>
   `;
@@ -403,6 +404,9 @@
     document.body.classList.add("has-lex-bar");
     applyRailCollapsed();
     requestAnimationFrame(() => document.body.classList.add("lex-rail-ready"));
+    if (window.LEX_PWA && typeof window.LEX_PWA.reinit === "function") {
+      try { window.LEX_PWA.reinit(); } catch {}
+    }
 
     const header = document.getElementById("topbar");
     if (header) {
