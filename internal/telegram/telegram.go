@@ -14,7 +14,10 @@ import (
 	"html"
 	"io"
 	"log"
+	"mime/multipart"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -796,13 +799,13 @@ func (s *Service) handleBotCommand(ctx context.Context, token string, chatID, fr
 		if s.isApprover(ctx, fromID) {
 			_ = s.botCall(ctx, token, "sendMessage", map[string]any{
 				"chat_id":    chatID,
-				"text":       "<b>Panel de aprobaciones Chat IA</b>\nComandos disponibles:\n• /pendientes — Ver solicitudes pendientes\n• /aprobar &lt;id&gt;\n• /rechazar &lt;id&gt;\n• /revocar &lt;id&gt;",
+				"text":       "<b>Panel de aprobaciones Chat IA</b>\nComandos disponibles:\n• /pendientes — Ver solicitudes pendientes\n• /aprobar &lt;id&gt;\n• /rechazar &lt;id&gt;\n• /revocar &lt;id&gt;\n\nTambién recibirás aquí los PDFs y avisos de las leyes que sigas.",
 				"parse_mode": "HTML",
 			}, nil)
 		} else {
 			_ = s.botCall(ctx, token, "sendMessage", map[string]any{
 				"chat_id":    chatID,
-				"text":       fmt.Sprintf("Hola %s. Tu Telegram ID es <code>%d</code>. Inicia sesión desde el widget en la web para solicitar acceso al Chat IA.", html.EscapeString(fromName), fromID),
+				"text":       fmt.Sprintf("✅ <b>¡Canal activado, %s!</b>\nA partir de ahora podremos enviarte:\n• PDFs generados en segundo plano.\n• Avisos cuando cambien las leyes que sigas.\n\n<i>Nota:</i> tu cuenta ya sirve para sincronizar pestañas y marcadores. El uso de la IA con nuestras APIs sigue requiriendo aprobación del administrador.\n\nTu Telegram ID: <code>%d</code>", html.EscapeString(fromName), fromID),
 				"parse_mode": "HTML",
 			}, nil)
 		}
@@ -882,6 +885,145 @@ func (s *Service) botCall(ctx context.Context, token, method string, payload any
 		return json.Unmarshal(body, out)
 	}
 	return nil
+}
+
+func (s *Service) SendDocument(ctx context.Context, chatID int64, filename, filePath, caption string) error {
+	token := strings.TrimSpace(s.getConfig().TelegramBotToken)
+	if token == "" {
+		return fmt.Errorf("bot de Telegram no configurado")
+	}
+	if chatID <= 0 {
+		return fmt.Errorf("chat_id inválido")
+	}
+	st, err := os.Stat(filePath)
+	if err != nil {
+		return fmt.Errorf("no se pudo leer el PDF: %w", err)
+	}
+	// Telegram Bot API limit for sendDocument is 50 MB; fallback to a download link if larger.
+	const maxTelegramFileBytes = 49 << 20
+	if st.Size() > maxTelegramFileBytes {
+		idBoe := strings.TrimSuffix(filepath.Base(filename), ".pdf")
+		if idx := strings.Index(idBoe, "-20"); idx > 0 {
+			idBoe = idBoe[:idx]
+		}
+		link := strings.TrimRight(s.getConfig().SiteURL, "/") + "/l/" + idBoe + "/pdf"
+		msg := fmt.Sprintf("%s\n\n⚠️ El archivo ocupa %.1f MB (supera el límite de 50 MB de Telegram). Descárgalo directamente aquí:\n%s",
+			caption, float64(st.Size())/(1<<20), html.EscapeString(link))
+		return s.botCall(ctx, token, "sendMessage", map[string]any{
+			"chat_id":                  chatID,
+			"text":                     msg,
+			"parse_mode":               "HTML",
+			"disable_web_page_preview": true,
+		}, nil)
+	}
+
+	f, err := os.Open(filePath)
+	if err != nil {
+		return fmt.Errorf("error abriendo PDF: %w", err)
+	}
+	defer f.Close()
+
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	_ = mw.WriteField("chat_id", strconv.FormatInt(chatID, 10))
+	if caption != "" {
+		_ = mw.WriteField("caption", truncateStr(caption, 950))
+		_ = mw.WriteField("parse_mode", "HTML")
+	}
+	safeName := filepath.Base(strings.TrimSpace(filename))
+	if safeName == "" || safeName == "." {
+		safeName = "documento.pdf"
+	}
+	part, err := mw.CreateFormFile("document", safeName)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(part, f); err != nil {
+		return err
+	}
+	if err := mw.Close(); err != nil {
+		return err
+	}
+
+	apiURL := fmt.Sprintf("https://api.telegram.org/bot%s/sendDocument", token)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, &body)
+	if err != nil {
+		return fmt.Errorf("error creando petición sendDocument")
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	client := &http.Client{Timeout: 90 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		cleaned := strings.ReplaceAll(err.Error(), token, "[REDACTED]")
+		return fmt.Errorf("error de red enviando PDF a Telegram: %s", cleaned)
+	}
+	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg := strings.ReplaceAll(string(respBody), token, "[REDACTED]")
+		if strings.Contains(strings.ToLower(msg), "bot can't initiate") || strings.Contains(strings.ToLower(msg), "forbidden") {
+			return fmt.Errorf("primero pulsa Iniciar en @%s para autorizar mensajes", s.BotUsername())
+		}
+		return fmt.Errorf("error Telegram (%d): %s", resp.StatusCode, truncateStr(msg, 160))
+	}
+	return nil
+}
+
+// NotifyLawUpdated sends a Telegram alert to every user following idBoe in user_law_follows.
+func (s *Service) NotifyLawUpdated(ctx context.Context, idBoe string) int {
+	token := strings.TrimSpace(s.getConfig().TelegramBotToken)
+	if token == "" || s.db == nil {
+		return 0
+	}
+	idBoe = strings.ToUpper(strings.TrimSpace(idBoe))
+	if idBoe == "" {
+		return 0
+	}
+	var titulo string
+	_ = s.db.SQL().QueryRowContext(ctx, `SELECT titulo FROM normas WHERE id_boe = ?`, idBoe).Scan(&titulo)
+	if titulo == "" {
+		titulo = idBoe
+	}
+
+	rows, err := s.db.SQL().QueryContext(ctx,
+		`SELECT telegram_id FROM user_law_follows WHERE id_boe = ?`, idBoe)
+	if err != nil {
+		return 0
+	}
+	defer rows.Close()
+
+	var targets []int64
+	for rows.Next() {
+		var tid int64
+		if rows.Scan(&tid) == nil && tid > 0 {
+			targets = append(targets, tid)
+		}
+	}
+	if len(targets) == 0 {
+		return 0
+	}
+
+	link := strings.TrimRight(s.getConfig().SiteURL, "/") + "/l/" + idBoe + "/title1"
+	msg := fmt.Sprintf("🔔 <b>Actualización legislativa</b>\n<b>%s</b> (<code>%s</code>) ha sido actualizada en el BOE.\n\n<a href=\"%s\">Consultar norma actualizada →</a>",
+		html.EscapeString(truncateStr(titulo, 180)), html.EscapeString(idBoe), html.EscapeString(link))
+
+	sent := 0
+	for _, tid := range targets {
+		sendCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+		err := s.botCall(sendCtx, token, "sendMessage", map[string]any{
+			"chat_id":                  tid,
+			"text":                     msg,
+			"parse_mode":               "HTML",
+			"disable_web_page_preview": true,
+		}, nil)
+		cancel()
+		if err == nil {
+			sent++
+		} else {
+			log.Printf("[telegram] aviso ley %s a %d falló: %v", idBoe, tid, err)
+		}
+	}
+	return sent
 }
 
 func hashToken(raw string) string {

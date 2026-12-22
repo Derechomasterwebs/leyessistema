@@ -34,7 +34,14 @@ self.addEventListener("fetch", (ev) => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith("/admin") || url.pathname.startsWith("/api/v1/ai/") || url.pathname === "/sw.js" || url.pathname === "/health") {
+  if (
+    url.pathname.startsWith("/admin") ||
+    url.pathname.startsWith("/api/v1/ai/") ||
+    url.pathname.startsWith("/api/v1/user/") ||
+    url.pathname.startsWith("/api/v1/pdf/") ||
+    url.pathname === "/sw.js" ||
+    url.pathname === "/health"
+  ) {
     return;
   }
 

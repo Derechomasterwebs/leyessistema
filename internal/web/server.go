@@ -52,6 +52,7 @@ type Server struct {
 	aliasIA    *aliasia.Service
 	cronicas   *cronicas.Service
 	pdf        *pdf.Service
+	pdfQueue   *pdf.Queue
 	push       *push.Service
 	ai         *ai.Service
 	tg         *telegram.Service
@@ -97,6 +98,14 @@ func NewServer(
 		tmpls[p] = t
 	}
 
+	var q *pdf.Queue
+	if pdfSvc != nil {
+		q = pdf.NewQueue(pdfSvc, 2)
+		if tgSvc != nil {
+			q.SetTelegramSender(tgSvc.SendDocument)
+		}
+	}
+
 	return &Server{
 		cfg:           cfg,
 		version:       version,
@@ -108,6 +117,7 @@ func NewServer(
 		aliasIA:       aliasSvc,
 		cronicas:      cronSvc,
 		pdf:           pdfSvc,
+		pdfQueue:      q,
 		push:          pushSvc,
 		ai:            aiSvc,
 		tg:            tgSvc,
@@ -150,6 +160,19 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/ai/auth/delete-me", s.handleAIDeleteMe)
 	mux.HandleFunc("POST /api/v1/ai/context", s.handleAIContext)
 	mux.HandleFunc("POST /api/v1/ai/chat", s.handleAIChat)
+	mux.HandleFunc("GET /api/v1/user/tabs", s.handleUserTabsGet)
+	mux.HandleFunc("PUT /api/v1/user/tabs", s.handleUserTabsPut)
+	mux.HandleFunc("GET /api/v1/user/bookmarks", s.handleUserBookmarksGet)
+	mux.HandleFunc("POST /api/v1/user/bookmarks", s.handleUserBookmarksPost)
+	mux.HandleFunc("DELETE /api/v1/user/bookmarks/{id}", s.handleUserBookmarksDelete)
+	mux.HandleFunc("GET /api/v1/user/follows", s.handleUserFollowsGet)
+	mux.HandleFunc("GET /api/v1/user/follows/status", s.handleUserFollowStatus)
+	mux.HandleFunc("POST /api/v1/user/follows", s.handleUserFollowsPost)
+	mux.HandleFunc("DELETE /api/v1/user/follows/{idBoe}", s.handleUserFollowsDelete)
+	mux.HandleFunc("POST /api/v1/pdf/jobs", s.handlePDFJobCreate)
+	mux.HandleFunc("GET /api/v1/pdf/jobs/{id}", s.handlePDFJobStatus)
+	mux.HandleFunc("GET /api/v1/pdf/jobs/{id}/download", s.handlePDFJobDownload)
+	mux.HandleFunc("POST /api/v1/pdf/jobs/{id}/send-telegram", s.handlePDFJobSendTelegram)
 	mux.HandleFunc("GET /leyes/", s.handleLegacyMarkdown)
 
 	// Admin (ephemeral CLI token auth)
@@ -1421,7 +1444,7 @@ func withCacheHeaders(next http.Handler) http.Handler {
 
 		// Non-GET/HEAD requests are never cacheable.
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			setNoStore(w, strings.HasPrefix(p, "/admin") || strings.HasPrefix(p, "/api/v1/ai/"))
+			setNoStore(w, strings.HasPrefix(p, "/admin") || strings.HasPrefix(p, "/api/v1/ai/") || strings.HasPrefix(p, "/api/v1/user/") || strings.HasPrefix(p, "/api/v1/pdf/"))
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -1430,7 +1453,7 @@ func withCacheHeaders(next http.Handler) http.Handler {
 		switch {
 		case p == "/admin" || strings.HasPrefix(p, "/admin/"):
 			setNoStore(w, true)
-		case strings.HasPrefix(p, "/api/v1/ai/"):
+		case strings.HasPrefix(p, "/api/v1/ai/") || strings.HasPrefix(p, "/api/v1/user/") || strings.HasPrefix(p, "/api/v1/pdf/"):
 			setNoStore(w, true)
 		case p == "/health" || p == "/api/v1/push/status":
 			setNoStore(w, false)

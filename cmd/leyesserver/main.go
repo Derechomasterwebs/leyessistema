@@ -127,6 +127,7 @@ func cmdServe(args []string) {
 	tgSvc := telegram.NewService(database, cfg)
 	syncEng.SetOnLawUpdated(func(ctx context.Context, idBoe string) {
 		_ = pushSvc.NotifyLaw(ctx, idBoe)
+		_ = tgSvc.NotifyLawUpdated(ctx, idBoe)
 	})
 
 	srv, err := web.NewServer(cfg, Version, database, authStore, searchSvc, syncEng, remSvc, aliasSvc, cronSvc, pdfSvc, pushSvc, aiSvc, tgSvc)

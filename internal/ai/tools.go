@@ -28,7 +28,9 @@ type PageContext struct {
 	Ambito       string `json:"ambito"`
 	Query        string `json:"query"`
 	SentenciaID  string `json:"sentenciaId"`
+	JurisID      string `json:"jurisId"`
 	SelectedText string `json:"selectedText"`
+	VisibleText  string `json:"visibleText"`
 	URL          string `json:"url"`
 }
 
@@ -318,14 +320,55 @@ func (t *Tools) BuildPageContext(ctx context.Context, pc PageContext) ContextBun
 				URL:   fmt.Sprintf("/l/%s/%s", idBoe, safeBloque(pc.Bloque)),
 			})
 
+			loadedArt := false
 			if pc.ArtSlug != "" {
-				artSlug := normalizeArtSlug(pc.ArtSlug)
-				numArt := strings.TrimPrefix(artSlug, "art-")
+				artSlug := strings.TrimSpace(pc.ArtSlug)
+				numArt := strings.TrimPrefix(normalizeArtSlug(artSlug), "art-")
 				out, artRefs := t.ReadArticles(ctx, idBoe, []string{numArt}, fecha, false)
+				if strings.Contains(out, `"error"`) && !strings.EqualFold(artSlug, numArt) {
+					// Retry with original slug (e.g. dispositions like da-1, dt-2, df-1)
+					out2, artRefs2 := t.ReadArticles(ctx, idBoe, []string{artSlug}, fecha, false)
+					if !strings.Contains(out2, `"error"`) {
+						out, artRefs = out2, artRefs2
+					}
+				}
 				if !strings.Contains(out, `"error"`) {
 					fmt.Fprintf(&sb, "\nARTÍCULO ENFOCADO EN PANTALLA:\n%s\n", truncateRunes(out, 4500))
 					bundle.Summary = fmt.Sprintf("%s · Art. %s", truncateRunes(titulo, 38), numArt)
 					bundle.Sources = append(bundle.Sources, artRefs...)
+					loadedArt = true
+				}
+			}
+			// If no specific article was matched (or user hasn't scrolled to one), load the first
+			// few articles of the active block so the AI always has real normative text in context.
+			if !loadedArt {
+				var q string
+				var qArgs []any
+				if blk := safeBloque(pc.Bloque); blk != "" && blk != "completa" && blk != "pdf" {
+					q = `SELECT slug, titulo, derogado, markdown_vigente FROM articulos WHERE id_boe = ? AND bloque_slug = ? ORDER BY orden ASC LIMIT 4`
+					qArgs = []any{idBoe, blk}
+				} else {
+					q = `SELECT slug, titulo, derogado, markdown_vigente FROM articulos WHERE id_boe = ? ORDER BY orden ASC LIMIT 4`
+					qArgs = []any{idBoe}
+				}
+				if rows, err := t.db.SQL().QueryContext(ctx, q, qArgs...); err == nil {
+					var excerpt strings.Builder
+					for rows.Next() {
+						var slug, atit string
+						var der int
+						var mdRaw []byte
+						if rows.Scan(&slug, &atit, &der, &mdRaw) == nil {
+							st := ""
+							if der == 1 {
+								st = " [DEROGADO]"
+							}
+							fmt.Fprintf(&excerpt, "\n- %s%s (%s):\n%s\n", atit, st, slug, truncateRunes(db.DecompressText(mdRaw), 900))
+						}
+					}
+					_ = rows.Close()
+					if excerpt.Len() > 0 {
+						fmt.Fprintf(&sb, "\nPRECEPTOS DEL BLOQUE ACTUAL (%s):\n%s\n", safeBloque(pc.Bloque), truncateRunes(excerpt.String(), 3800))
+					}
 				}
 			}
 		}
@@ -340,6 +383,22 @@ func (t *Tools) BuildPageContext(ctx context.Context, pc PageContext) ContextBun
 	} else if pc.PageType == "tablon" {
 		bundle.Summary = "Tablón de reformas"
 		fmt.Fprintf(&sb, "El usuario está viendo el Tablón cronológico de cambios normativos.\n")
+	} else if pc.PageType == "jurisprudencia" && strings.TrimSpace(pc.JurisID) != "" {
+		var anio, sala, ecli, titulo, idea string
+		var mdRaw []byte
+		err := t.db.SQL().QueryRowContext(ctx,
+			`SELECT anio, sala, ecli, titulo, idea_clave, markdown FROM jurisprudencia_notas WHERE id = ?`, pc.JurisID).
+			Scan(&anio, &sala, &ecli, &titulo, &idea, &mdRaw)
+		if err == nil {
+			bundle.Summary = fmt.Sprintf("Crónica %s (%s)", ecli, sala)
+			fmt.Fprintf(&sb, "NOTA DE JURISPRUDENCIA TS EN PANTALLA:\n- ECLI: %s | Año: %s | Sala: %s\n- Título: %s\n- Idea clave: %s\n- Extracto:\n%s\n",
+				ecli, anio, sala, titulo, idea, truncateRunes(db.DecompressText(mdRaw), 3200))
+			bundle.Sources = append(bundle.Sources, SourceRef{
+				Kind:  "juris",
+				Label: fmt.Sprintf("Crónica %s (%s) · %s", anio, sala, truncateRunes(titulo, 55)),
+				URL:   "/jurisprudencia/" + pc.JurisID,
+			})
+		}
 	} else if pc.PageType == "sentencia" && strings.TrimSpace(pc.SentenciaID) != "" {
 		var ecli, roj, organo, titulo string
 		var mdRaw []byte
@@ -360,6 +419,9 @@ func (t *Tools) BuildPageContext(ctx context.Context, pc PageContext) ContextBun
 
 	if sel := strings.TrimSpace(pc.SelectedText); sel != "" {
 		fmt.Fprintf(&sb, "\nFRAGMENTO SELECCIONADO POR EL USUARIO:\n\"\"\"\n%s\n\"\"\"\n", truncateRunes(sel, 2200))
+	}
+	if vis := strings.TrimSpace(pc.VisibleText); vis != "" && (pc.ArtSlug == "" || sb.Len() < 400) {
+		fmt.Fprintf(&sb, "\nEXTRACTO VISIBLE EN PANTALLA:\n\"\"\"\n%s\n\"\"\"\n", truncateRunes(vis, 2400))
 	}
 
 	bundle.ContextText = strings.TrimSpace(sb.String())

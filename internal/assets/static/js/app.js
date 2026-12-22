@@ -638,5 +638,6 @@
     window.addEventListener("hashchange", focusHashArticle);
   }
 
+  window.LEX_APP_REINIT = initGlobalUI;
   document.addEventListener("DOMContentLoaded", initGlobalUI);
 })();

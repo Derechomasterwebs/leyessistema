@@ -48,6 +48,7 @@ func (s *Server) handleAIMe(w http.ResponseWriter, r *http.Request) {
 	resp := map[string]any{
 		"botConfigured": s.tg != nil && s.tg.IsConfigured(),
 		"botUsername":   "",
+		"botUrl":        s.telegramBotStartURL(),
 		"aiConfigured":  s.ai != nil && s.ai.HasAnyKey(),
 		"status":        "guest",
 	}

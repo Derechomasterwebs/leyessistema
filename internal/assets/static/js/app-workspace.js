@@ -1,0 +1,854 @@
+/* ==========================================================================
+   LEX Workspace: Browser-like internal tabs (hybrid SSR + fetch swap),
+   internal bookmarks (separate from offline favorites), universal Telegram
+   login/sync, integrated right-bar AI button, server PDF queue toast with
+   progress % and Telegram send, and Telegram law-update follow hook.
+   ========================================================================== */
+(() => {
+  "use strict";
+
+  if (window.location.pathname.startsWith("/admin")) return;
+
+  const TABS_KEY = "lex_workspace_tabs_v1";
+  const BM_KEY = "lex_internal_bookmarks_v1";
+  const MAX_TABS = 24;
+  const MAX_BMS = 200;
+
+  const state = {
+    tabs: [],
+    activeTabId: "",
+    bookmarks: [],
+    follows: new Set(),
+    me: { botConfigured: false, botUsername: "", botUrl: "", status: "guest", user: null },
+    pdfJobs: new Map(), // jobId -> jobSnapshot
+    openPopover: null,  // "bookmarks" | "account" | null
+    syncTimer: null,
+  };
+
+  function esc(s) {
+    return String(s || "").replace(/[&<>"']/g, (c) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+    }[c]));
+  }
+
+  function safeRelUrl(u) {
+    const s = String(u || "").trim();
+    if (!s || !s.startsWith("/") || s.startsWith("//")) return "/";
+    return s;
+  }
+
+  function genId() {
+    if (window.crypto && crypto.randomUUID) return crypto.randomUUID().slice(0, 12);
+    return Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+  }
+
+  function currentPageMeta() {
+    const url = safeRelUrl(window.location.pathname + window.location.search + window.location.hash);
+    const marker = document.getElementById("norma-meta-marker");
+    const mLaw = window.location.pathname.match(/^\/l\/(BOE-[A-Z]-\d{4}-\d+)(?:\/([a-z0-9-]+))?/i);
+    const params = new URLSearchParams(window.location.search);
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+    let title = (document.title || "Inicio").split("|")[0].split("—")[0].trim();
+    if (marker && marker.dataset.titulo) {
+      title = marker.dataset.titulo.slice(0, 48);
+    }
+    if (window.location.pathname === "/") title = "Inicio";
+    else if (window.location.pathname === "/buscar") title = "Buscar: " + (params.get("q") || "").slice(0, 22);
+    else if (window.location.pathname === "/novedades") title = "Novedades";
+    else if (window.location.pathname === "/tablon") title = "Tablón";
+    return {
+      url,
+      title: title || "Ley",
+      idBoe: mLaw ? mLaw[1].toUpperCase() : (marker?.dataset.idBoe || ""),
+      bloque: mLaw ? (mLaw[2] || "title1") : "",
+      artSlug: hashParams.get("art") || "",
+      fecha: params.get("fecha") || document.getElementById("case-date-input")?.value || "",
+    };
+  }
+
+  function loadLocal() {
+    try {
+      const t = JSON.parse(localStorage.getItem(TABS_KEY) || "null");
+      if (t && Array.isArray(t.tabs)) {
+        state.tabs = t.tabs.slice(0, MAX_TABS);
+        state.activeTabId = t.activeTabId || "";
+      }
+    } catch {}
+    try {
+      const b = JSON.parse(localStorage.getItem(BM_KEY) || "null");
+      if (Array.isArray(b)) state.bookmarks = b.slice(0, MAX_BMS);
+    } catch {}
+  }
+
+  function saveLocalTabs() {
+    try {
+      localStorage.setItem(TABS_KEY, JSON.stringify({
+        tabs: state.tabs.slice(0, MAX_TABS),
+        activeTabId: state.activeTabId,
+      }));
+    } catch {}
+    scheduleServerTabSync();
+  }
+
+  function saveLocalBookmarks() {
+    try {
+      localStorage.setItem(BM_KEY, JSON.stringify(state.bookmarks.slice(0, MAX_BMS)));
+    } catch {}
+  }
+
+  function isLoggedIn() {
+    return !!(state.me && state.me.user && state.me.status !== "guest");
+  }
+
+  function scheduleServerTabSync() {
+    if (!isLoggedIn()) return;
+    clearTimeout(state.syncTimer);
+    state.syncTimer = setTimeout(() => {
+      fetch("/api/v1/user/tabs", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          tabs: state.tabs.map((t) => ({
+            id: t.id,
+            url: safeRelUrl(t.url),
+            title: t.title || "",
+            idBoe: t.idBoe || "",
+            bloque: t.bloque || "",
+            artSlug: t.artSlug || "",
+            fecha: t.fecha || "",
+            scrollY: Math.round(t.scrollY || 0),
+            active: t.id === state.activeTabId,
+          })),
+        }),
+      }).catch(() => {});
+    }, 900);
+  }
+
+  async function pullAndMergeServerData() {
+    if (!isLoggedIn()) return;
+    try {
+      const [tr, br, fr] = await Promise.all([
+        fetch("/api/v1/user/tabs", { credentials: "same-origin" }),
+        fetch("/api/v1/user/bookmarks", { credentials: "same-origin" }),
+        fetch("/api/v1/user/follows", { credentials: "same-origin" }),
+      ]);
+      if (tr.ok) {
+        const td = await tr.json();
+        const serverTabs = Array.isArray(td.tabs) ? td.tabs : [];
+        if (serverTabs.length > 0) {
+          const seen = new Set(state.tabs.map((x) => x.url));
+          for (const st of serverTabs) {
+            if (!seen.has(st.url) && state.tabs.length < MAX_TABS) {
+              state.tabs.push(st);
+              seen.add(st.url);
+            }
+          }
+          renderTabs();
+        }
+        scheduleServerTabSync();
+      }
+      if (br.ok) {
+        const bd = await br.json();
+        const serverBms = Array.isArray(bd.bookmarks) ? bd.bookmarks : [];
+        const localOnly = state.bookmarks.filter((lb) => !serverBms.some((sb) => sb.url === lb.url && sb.title === lb.title));
+        for (const lb of localOnly) {
+          fetch("/api/v1/user/bookmarks", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "same-origin",
+            body: JSON.stringify(lb),
+          }).catch(() => {});
+        }
+        state.bookmarks = [...serverBms, ...localOnly].slice(0, MAX_BMS);
+        saveLocalBookmarks();
+        if (state.openPopover === "bookmarks") renderBookmarksPopover();
+      }
+      if (fr.ok) {
+        const fd = await fr.json();
+        state.follows = new Set((fd.follows || []).map((f) => f.idBoe));
+        syncFollowButtonUI();
+      }
+    } catch {}
+  }
+
+  async function fetchAuthState() {
+    try {
+      const r = await fetch("/api/v1/ai/me", { credentials: "same-origin" });
+      if (r.ok) {
+        state.me = await r.json();
+        renderAccountBtn();
+        if (isLoggedIn()) {
+          await pullAndMergeServerData();
+        }
+        if (state.openPopover === "account") renderAccountPopover();
+      }
+    } catch {}
+  }
+
+  function ensureCurrentTab() {
+    const meta = currentPageMeta();
+    const existing = state.tabs.find((t) => t.id === state.activeTabId);
+    if (existing && (existing.url === meta.url || (existing.idBoe && existing.idBoe === meta.idBoe))) {
+      Object.assign(existing, meta);
+      saveLocalTabs();
+      return;
+    }
+    const byUrl = state.tabs.find((t) => t.url === meta.url);
+    if (byUrl) {
+      state.activeTabId = byUrl.id;
+      Object.assign(byUrl, meta);
+      saveLocalTabs();
+      return;
+    }
+    const newTab = { id: genId(), scrollY: 0, ...meta };
+    state.tabs.push(newTab);
+    if (state.tabs.length > MAX_TABS) state.tabs.shift();
+    state.activeTabId = newTab.id;
+    saveLocalTabs();
+  }
+
+  /* ---------- Build Bar DOM ---------- */
+  const bar = document.createElement("nav");
+  bar.id = "lex-tabs-bar";
+  bar.setAttribute("aria-label", "Pestañas internas y herramientas rápidas");
+  bar.innerHTML = `
+    <div class="lex-tabs-scroll" id="lex-tabs-scroll"></div>
+    <button type="button" class="lex-bar-btn" id="lex-btn-new-tab" title="Abrir nueva pestaña">+</button>
+    <div class="lex-bar-divider"></div>
+    <div class="lex-bar-actions">
+      <button type="button" class="lex-bar-btn" id="lex-btn-bookmarks" title="Marcadores internos">★<span class="lex-btn-text"> Marcadores</span></button>
+      <button type="button" class="lex-bar-btn" id="lex-btn-account" title="Cuenta Telegram (sincronización, avisos y PDF)">👤<span class="lex-btn-text"> Cuenta</span></button>
+      <button type="button" class="lex-bar-btn lex-ai-dock-btn" id="lex-btn-ai-dock" title="Abrir Asistente IA">✨<span class="lex-btn-text"> IA</span></button>
+    </div>
+  `;
+
+  const popover = document.createElement("div");
+  popover.id = "lex-workspace-popover";
+  popover.className = "lex-popover";
+  popover.hidden = true;
+
+  const pdfStack = document.createElement("div");
+  pdfStack.id = "lex-pdf-toast-stack";
+
+  const subtleToast = document.createElement("div");
+  subtleToast.id = "lex-subtle-toast";
+  subtleToast.hidden = true;
+
+  function mount() {
+    const header = document.getElementById("topbar");
+    const tmBanner = document.getElementById("time-machine-banner");
+    const workspace = document.getElementById("workspace");
+    if (tmBanner && tmBanner.parentNode) {
+      tmBanner.insertAdjacentElement("afterend", bar);
+    } else if (header && header.parentNode) {
+      header.insertAdjacentElement("afterend", bar);
+    } else if (workspace && workspace.parentNode) {
+      workspace.parentNode.insertBefore(bar, workspace);
+    } else {
+      document.body.prepend(bar);
+    }
+    document.body.classList.add("has-lex-bar");
+    document.body.appendChild(popover);
+    document.body.appendChild(pdfStack);
+    document.body.appendChild(subtleToast);
+
+    document.getElementById("lex-btn-new-tab").onclick = () => openInNewTab("/", "Inicio");
+    document.getElementById("lex-btn-bookmarks").onclick = () => togglePopover("bookmarks");
+    document.getElementById("lex-btn-account").onclick = () => togglePopover("account");
+    document.getElementById("lex-btn-ai-dock").onclick = () => {
+      closePopover();
+      if (window.LEX_AI && typeof window.LEX_AI.toggle === "function") {
+        window.LEX_AI.toggle();
+      }
+    };
+
+    document.addEventListener("click", (e) => {
+      if (!popover.hidden && !popover.contains(e.target) && !bar.contains(e.target)) {
+        closePopover();
+      }
+    });
+
+    // Intercept PDF downloads on norma pages to use bounded server queue with % + Telegram option
+    document.addEventListener("click", (e) => {
+      const a = e.target.closest('a[href*="/pdf"]');
+      if (!a || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const href = a.getAttribute("href") || "";
+      const m = href.match(/^\/l\/(BOE-[A-Z]-\d{4}-\d+)\/pdf(?:\?(.*))?$/i);
+      if (!m) return;
+      e.preventDefault();
+      const idBoe = m[1].toUpperCase();
+      const q = new URLSearchParams(m[2] || "");
+      const fecha = q.get("fecha") || "";
+      startPDFJob(idBoe, fecha, false);
+    });
+
+    // Hook internal tab navigation on internal law/page links when holding Alt or clicking tab buttons
+    document.addEventListener("click", (e) => {
+      const btnNew = e.target.closest("[data-open-tab]");
+      if (btnNew) {
+        e.preventDefault();
+        openInNewTab(btnNew.dataset.openTab, btnNew.dataset.tabTitle || "Ley");
+      }
+    });
+
+    // Listen to #btn-push-law clicks to sync Telegram follows & show polite toast for guests
+    document.addEventListener("click", (e) => {
+      const btn = e.target.closest("#btn-push-law");
+      if (!btn) return;
+      const idBoe = (btn.dataset.idBoe || "").toUpperCase();
+      const titulo = btn.dataset.titulo || idBoe;
+      if (!idBoe) return;
+      if (!isLoggedIn()) {
+        showSubtleToast(
+          `💡 Inicia sesión gratis con Telegram para recibir también avisos de <strong>${esc(idBoe)}</strong> en tu móvil.`,
+          { label: "Conectar Telegram", onClick: () => togglePopover("account") },
+        );
+        return;
+      }
+      const already = state.follows.has(idBoe);
+      toggleTelegramFollow(idBoe, titulo, !already);
+    });
+
+    loadLocal();
+    ensureCurrentTab();
+    renderTabs();
+    renderAccountBtn();
+    fetchAuthState();
+    syncFollowButtonUI();
+
+    window.addEventListener("popstate", () => {
+      navigateInPlace(window.location.pathname + window.location.search + window.location.hash, { push: false });
+    });
+  }
+
+  /* ---------- Tabs rendering & hybrid SSR navigation ---------- */
+  function renderTabs() {
+    const sc = document.getElementById("lex-tabs-scroll");
+    if (!sc) return;
+    sc.innerHTML = state.tabs.map((t) => {
+      const active = t.id === state.activeTabId;
+      return `
+        <div class="lex-tab-chip ${active ? "active" : ""}" data-tab-id="${esc(t.id)}" title="${esc(t.title)}">
+          <span class="lex-tab-label">${esc(t.title || t.idBoe || "Pestaña")}</span>
+          ${state.tabs.length > 1 ? `<button type="button" class="lex-tab-close" data-close-id="${esc(t.id)}" aria-label="Cerrar pestaña">×</button>` : ""}
+        </div>`;
+    }).join("");
+
+    sc.querySelectorAll(".lex-tab-chip").forEach((el) => {
+      el.onclick = (e) => {
+        if (e.target.closest(".lex-tab-close")) return;
+        switchToTab(el.dataset.tabId);
+      };
+    });
+    sc.querySelectorAll(".lex-tab-close").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        closeTab(btn.dataset.closeId);
+      };
+    });
+    const actEl = sc.querySelector(".lex-tab-chip.active");
+    if (actEl && actEl.scrollIntoView) {
+      actEl.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" });
+    }
+  }
+
+  function saveCurrentScroll() {
+    const cur = state.tabs.find((t) => t.id === state.activeTabId);
+    if (cur) cur.scrollY = window.scrollY || 0;
+  }
+
+  async function openInNewTab(url, title) {
+    saveCurrentScroll();
+    const cleanUrl = safeRelUrl(url);
+    const tab = { id: genId(), url: cleanUrl, title: title || "Cargando…", scrollY: 0 };
+    state.tabs.push(tab);
+    if (state.tabs.length > MAX_TABS) state.tabs.shift();
+    state.activeTabId = tab.id;
+    renderTabs();
+    await navigateInPlace(cleanUrl, { push: true, targetTab: tab });
+    saveLocalTabs();
+  }
+
+  async function switchToTab(tabId) {
+    if (tabId === state.activeTabId) return;
+    const target = state.tabs.find((t) => t.id === tabId);
+    if (!target) return;
+    saveCurrentScroll();
+    state.activeTabId = target.id;
+    renderTabs();
+    await navigateInPlace(target.url, { push: true, targetTab: target, restoreScroll: target.scrollY || 0 });
+    saveLocalTabs();
+  }
+
+  function closeTab(tabId) {
+    const idx = state.tabs.findIndex((t) => t.id === tabId);
+    if (idx === -1 || state.tabs.length <= 1) return;
+    state.tabs.splice(idx, 1);
+    if (state.activeTabId === tabId) {
+      const next = state.tabs[Math.min(idx, state.tabs.length - 1)];
+      state.activeTabId = next.id;
+      navigateInPlace(next.url, { push: true, targetTab: next, restoreScroll: next.scrollY || 0 });
+    }
+    renderTabs();
+    saveLocalTabs();
+  }
+
+  async function navigateInPlace(url, opts = {}) {
+    const cleanUrl = safeRelUrl(url);
+    try {
+      const resp = await fetch(cleanUrl, { credentials: "same-origin" });
+      if (!resp.ok) {
+        window.location.href = cleanUrl;
+        return;
+      }
+      const html = await resp.text();
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      const newReader = doc.getElementById("reader");
+      const newSidebar = doc.getElementById("sidebar");
+      const curReader = document.getElementById("reader");
+      const curSidebar = document.getElementById("sidebar");
+      if (!newReader || !curReader) {
+        window.location.href = cleanUrl;
+        return;
+      }
+
+      document.title = doc.title || document.title;
+      curReader.innerHTML = newReader.innerHTML;
+      if (newSidebar && curSidebar) curSidebar.innerHTML = newSidebar.innerHTML;
+
+      const curBanner = document.getElementById("time-machine-banner");
+      const newBanner = doc.getElementById("time-machine-banner");
+      if (curBanner && !newBanner) curBanner.remove();
+      else if (!curBanner && newBanner) {
+        const topbar = document.getElementById("topbar");
+        if (topbar) topbar.insertAdjacentElement("afterend", newBanner);
+      } else if (curBanner && newBanner) {
+        curBanner.innerHTML = newBanner.innerHTML;
+      }
+
+      if (opts.push !== false) {
+        window.history.pushState({ lexTab: true }, "", cleanUrl);
+      }
+      const meta = currentPageMeta();
+      const tab = opts.targetTab || state.tabs.find((t) => t.id === state.activeTabId);
+      if (tab) {
+        Object.assign(tab, meta);
+      }
+      renderTabs();
+      saveLocalTabs();
+
+      if (typeof window.LEX_APP_REINIT === "function") {
+        try { window.LEX_APP_REINIT(); } catch {}
+      }
+      if (window.LEX_AI && typeof window.LEX_AI.onNavigate === "function") {
+        try { window.LEX_AI.onNavigate(); } catch {}
+      }
+      syncFollowButtonUI();
+
+      if (typeof opts.restoreScroll === "number") {
+        requestAnimationFrame(() => window.scrollTo(0, opts.restoreScroll));
+      } else {
+        window.scrollTo(0, 0);
+      }
+    } catch {
+      window.location.href = cleanUrl;
+    }
+  }
+
+  /* ---------- Popovers: Internal Bookmarks & Universal Account ---------- */
+  function closePopover() {
+    state.openPopover = null;
+    popover.hidden = true;
+  }
+
+  function togglePopover(kind) {
+    if (state.openPopover === kind && !popover.hidden) {
+      closePopover();
+      return;
+    }
+    state.openPopover = kind;
+    popover.hidden = false;
+    if (kind === "bookmarks") renderBookmarksPopover();
+    else if (kind === "account") renderAccountPopover();
+  }
+
+  function renderBookmarksPopover() {
+    const meta = currentPageMeta();
+    const listHtml = state.bookmarks.length
+      ? state.bookmarks.map((b) => `
+        <div class="lex-bm-item">
+          <a href="${esc(safeRelUrl(b.url))}" class="lex-bm-title" data-bm-go="${esc(safeRelUrl(b.url))}">${esc(b.title || b.idBoe || b.url)}</a>
+          ${b.note ? `<div style="font-size:0.74rem;color:var(--text-muted);">${esc(b.note)}</div>` : ""}
+          <div class="lex-bm-meta">
+            <span>${esc(b.idBoe || "Página")}${b.fecha ? " · " + esc(b.fecha) : ""}</span>
+            <span class="lex-bm-actions">
+              <button type="button" class="art-btn" data-bm-newtab="${esc(safeRelUrl(b.url))}" data-bm-title="${esc(b.title)}">↗ Pestaña</button>
+              <button type="button" class="art-btn" data-bm-del="${esc(b.id)}">🗑</button>
+            </span>
+          </div>
+        </div>`).join("")
+      : `<div style="font-size:0.8rem;color:var(--text-muted);text-align:center;padding:12px;">Aún no tienes marcadores internos. Guarda aquí leyes o artículos concretos sin afectar tus favoritas offline.</div>`;
+
+    popover.innerHTML = `
+      <div class="lex-popover-head">
+        <span>★ Marcadores internos</span>
+        <button type="button" class="icon-btn" id="lex-pop-close" aria-label="Cerrar">✕</button>
+      </div>
+      <div class="lex-popover-body">
+        <form class="lex-bm-form" id="lex-bm-add-form">
+          <div style="font-size:0.74rem;color:var(--text-muted);">Guardar vista actual: <strong>${esc(meta.title)}</strong></div>
+          <input type="text" id="lex-bm-note" placeholder="Nota o etiqueta opcional (ej. plazo recurso)" maxlength="200">
+          <button type="submit" class="nav-pill active" style="width:100%;justify-content:center;">+ Añadir marcador</button>
+        </form>
+        <div style="font-size:0.7rem;color:var(--text-muted);">
+          ${isLoggedIn() ? "☁️ Sincronizado con tu cuenta Telegram" : "💾 Guardado local (inicia sesión en Cuenta para sincronizar)"}
+        </div>
+        ${listHtml}
+      </div>`;
+
+    popover.querySelector("#lex-pop-close").onclick = closePopover;
+    popover.querySelector("#lex-bm-add-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const note = (popover.querySelector("#lex-bm-note").value || "").trim();
+      const bm = { id: genId(), ...meta, note, folder: "", createdAt: new Date().toISOString() };
+      state.bookmarks.unshift(bm);
+      state.bookmarks = state.bookmarks.slice(0, MAX_BMS);
+      saveLocalBookmarks();
+      if (isLoggedIn()) {
+        fetch("/api/v1/user/bookmarks", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify(bm),
+        }).catch(() => {});
+      }
+      renderBookmarksPopover();
+    };
+    popover.querySelectorAll("[data-bm-go]").forEach((a) => {
+      a.onclick = (e) => {
+        e.preventDefault();
+        closePopover();
+        navigateInPlace(a.dataset.bmGo, { push: true });
+      };
+    });
+    popover.querySelectorAll("[data-bm-newtab]").forEach((btn) => {
+      btn.onclick = () => {
+        closePopover();
+        openInNewTab(btn.dataset.bmNewtab, btn.dataset.bmTitle || "Ley");
+      };
+    });
+    popover.querySelectorAll("[data-bm-del]").forEach((btn) => {
+      btn.onclick = () => {
+        const id = btn.dataset.bmDel;
+        state.bookmarks = state.bookmarks.filter((x) => x.id !== id);
+        saveLocalBookmarks();
+        if (isLoggedIn()) {
+          fetch(`/api/v1/user/bookmarks/${encodeURIComponent(id)}`, {
+            method: "DELETE",
+            credentials: "same-origin",
+          }).catch(() => {});
+        }
+        renderBookmarksPopover();
+      };
+    });
+  }
+
+  function renderAccountBtn() {
+    const btn = document.getElementById("lex-btn-account");
+    if (!btn) return;
+    if (isLoggedIn()) {
+      const name = state.me.user.firstName || state.me.user.username || "Cuenta";
+      btn.innerHTML = `●<span class="lex-btn-text"> ${esc(name)}</span>`;
+      btn.title = `Conectado como ${name} (Telegram)`;
+    } else {
+      btn.innerHTML = `👤<span class="lex-btn-text"> Cuenta</span>`;
+      btn.title = "Iniciar sesión gratis con Telegram (sincronizar pestañas, marcadores, avisos y PDF)";
+    }
+  }
+
+  function renderAccountPopover() {
+    const botUrl = state.me.botUrl || (state.me.botUsername ? `https://t.me/${state.me.botUsername}?start=avisos` : "");
+    if (isLoggedIn()) {
+      const u = state.me.user;
+      const aiLabel = state.me.status === "approved"
+        ? "✅ Chat IA (APIs del servidor) aprobado"
+        : state.me.status === "pending"
+          ? "⏳ Chat IA (APIs del servidor) pendiente de aprobación"
+          : "ℹ️ Estado Chat IA: " + esc(state.me.status);
+      popover.innerHTML = `
+        <div class="lex-popover-head">
+          <span>👤 Tu cuenta Telegram</span>
+          <button type="button" class="icon-btn" id="lex-pop-close" aria-label="Cerrar">✕</button>
+        </div>
+        <div class="lex-popover-body">
+          <div style="font-size:0.88rem;font-weight:700;">${esc((u.firstName || "") + " " + (u.lastName || ""))}</div>
+          ${u.username ? `<div style="font-size:0.76rem;color:var(--text-muted);">@${esc(u.username)}</div>` : ""}
+          <div style="font-size:0.78rem;padding:8px 10px;border-radius:8px;background:var(--bg,#f8fafc);border:1px solid var(--border,#e2e8f0);">
+            ☁️ <strong>Pestañas y marcadores</strong> sincronizados.<br>
+            🔔 <strong>Avisos de leyes seguidas:</strong> ${state.follows.size} activas.<br>
+            ${aiLabel}
+          </div>
+          ${botUrl ? `<a href="${esc(botUrl)}" target="_blank" rel="noopener noreferrer" class="nav-pill active" style="justify-content:center;text-align:center;">📲 Activar bot en Telegram (pulsar Iniciar)</a>
+          <div style="font-size:0.71rem;color:var(--text-muted);">Pulsa <strong>Iniciar</strong> en Telegram una vez para permitir que el bot te envíe PDFs y avisos de reformas.</div>` : ""}
+          <button type="button" class="art-btn" id="lex-btn-logout" style="width:100%;">Cerrar sesión</button>
+        </div>`;
+      popover.querySelector("#lex-pop-close").onclick = closePopover;
+      popover.querySelector("#lex-btn-logout").onclick = async () => {
+        await fetch("/api/v1/ai/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
+        state.me = { ...state.me, status: "guest", user: null };
+        state.follows.clear();
+        renderAccountBtn();
+        renderAccountPopover();
+        if (window.LEX_AI && window.LEX_AI.refreshAuth) window.LEX_AI.refreshAuth();
+      };
+      return;
+    }
+
+    popover.innerHTML = `
+      <div class="lex-popover-head">
+        <span>👤 Cuenta universal (Telegram)</span>
+        <button type="button" class="icon-btn" id="lex-pop-close" aria-label="Cerrar">✕</button>
+      </div>
+      <div class="lex-popover-body">
+        <p style="font-size:0.8rem;margin:0;line-height:1.45;">
+          Inicia sesión gratis y de forma segura con Telegram para:
+          <br>• ☁️ Sincronizar tus <strong>pestañas</strong> y <strong>marcadores internos</strong>
+          <br>• 📄 Recibir <strong>PDFs pesados</strong> en tu Telegram aunque cierres la pestaña
+          <br>• 🔔 Recibir avisos por <strong>Telegram</strong> cuando cambie una ley que sigas
+        </p>
+        <div style="font-size:0.72rem;color:var(--text-muted);padding:6px 8px;border-radius:8px;background:var(--bg,#f8fafc);border:1px solid var(--border,#e2e8f0);">
+          El uso de nuestra IA con nuestras APIs seguirá requiriendo aprobación del administrador.
+        </div>
+        <div id="lex-tg-widget-host" style="display:flex;justify-content:center;padding:8px 0;"></div>
+        ${!state.me.botConfigured ? `<div style="font-size:0.76rem;color:var(--danger);">Bot de Telegram no configurado en /admin.</div>` : ""}
+        ${botUrl ? `<a href="${esc(botUrl)}" target="_blank" rel="noopener noreferrer" class="art-btn" style="text-align:center;">1. Pulsar Iniciar en el bot ↗</a>` : ""}
+      </div>`;
+    popover.querySelector("#lex-pop-close").onclick = closePopover;
+
+    if (state.me.botConfigured && state.me.botUsername) {
+      window.__lexWorkspaceTelegramAuth = async (user) => {
+        try {
+          const r = await fetch("/api/v1/ai/auth/telegram", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "same-origin",
+            body: JSON.stringify(user),
+          });
+          if (!r.ok) {
+            const d = await r.json().catch(() => ({}));
+            showSubtleToast("No se pudo iniciar sesión: " + esc(d.error || r.statusText));
+            return;
+          }
+          await fetchAuthState();
+          if (window.LEX_AI && window.LEX_AI.refreshAuth) window.LEX_AI.refreshAuth();
+          showSubtleToast("✅ Sesión iniciada. Recuerda pulsar Iniciar en el bot para recibir PDFs y avisos.");
+        } catch {}
+      };
+      const host = popover.querySelector("#lex-tg-widget-host");
+      const s = document.createElement("script");
+      s.async = true;
+      s.src = "https://telegram.org/js/telegram-widget.js?22";
+      s.setAttribute("data-telegram-login", state.me.botUsername);
+      s.setAttribute("data-size", "large");
+      s.setAttribute("data-onauth", "__lexWorkspaceTelegramAuth(user)");
+      s.setAttribute("data-request-access", "write");
+      host.appendChild(s);
+    }
+  }
+
+  /* ---------- Telegram Follows ---------- */
+  async function toggleTelegramFollow(idBoe, titulo, follow) {
+    try {
+      const url = follow ? "/api/v1/user/follows" : `/api/v1/user/follows/${encodeURIComponent(idBoe)}`;
+      const r = await fetch(url, {
+        method: follow ? "POST" : "DELETE",
+        headers: follow ? { "Content-Type": "application/json" } : {},
+        credentials: "same-origin",
+        body: follow ? JSON.stringify({ idBoe, titulo }) : undefined,
+      });
+      if (r.ok) {
+        if (follow) {
+          state.follows.add(idBoe);
+          const data = await r.json().catch(() => ({}));
+          showSubtleToast(
+            `🔔 También te avisaremos por Telegram si cambia <strong>${esc(idBoe)}</strong>.`,
+            data.botUrl ? { label: "Activar bot", href: data.botUrl } : null,
+          );
+        } else {
+          state.follows.delete(idBoe);
+        }
+        syncFollowButtonUI();
+      }
+    } catch {}
+  }
+
+  function syncFollowButtonUI() {
+    const btn = document.getElementById("btn-push-law");
+    if (!btn) return;
+    const idBoe = (btn.dataset.idBoe || "").toUpperCase();
+    if (isLoggedIn() && state.follows.has(idBoe)) {
+      btn.title = "Siguiendo por notificación Push y Telegram";
+    }
+  }
+
+  /* ---------- Server PDF Queue UI ---------- */
+  async function startPDFJob(idBoe, fecha, sendTelegram) {
+    try {
+      const resp = await fetch("/api/v1/pdf/jobs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ idBoe, fecha, sendTelegram: !!sendTelegram }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        if (data.fallback) {
+          window.open(data.fallback + (fecha ? "?fecha=" + encodeURIComponent(fecha) : ""), "_blank");
+          return;
+        }
+        showSubtleToast("PDF: " + esc(data.error || "error en servidor"));
+        return;
+      }
+      state.pdfJobs.set(data.id, data);
+      renderPDFStack();
+      if (data.status === "ready") {
+        triggerDownload(`/api/v1/pdf/jobs/${encodeURIComponent(data.id)}/download`);
+      } else {
+        pollPDFJob(data.id);
+      }
+    } catch {
+      window.location.href = `/l/${encodeURIComponent(idBoe)}/pdf` + (fecha ? `?fecha=${encodeURIComponent(fecha)}` : "");
+    }
+  }
+
+  function pollPDFJob(jobId) {
+    const tick = async () => {
+      try {
+        const r = await fetch(`/api/v1/pdf/jobs/${encodeURIComponent(jobId)}`, { credentials: "same-origin" });
+        if (!r.ok) return;
+        const job = await r.json();
+        const prev = state.pdfJobs.get(jobId);
+        state.pdfJobs.set(jobId, job);
+        renderPDFStack();
+        if (job.status === "ready") {
+          if (!prev || prev.status !== "ready") {
+            triggerDownload(`/api/v1/pdf/jobs/${encodeURIComponent(job.id)}/download`);
+          }
+          if (job.telegramQueued && !job.telegramSent && !job.telegramError) {
+            setTimeout(tick, 1800);
+          }
+          return;
+        }
+        if (job.status === "error") return;
+        setTimeout(tick, 1200);
+      } catch {}
+    };
+    setTimeout(tick, 900);
+  }
+
+  function triggerDownload(url) {
+    const a = document.createElement("a");
+    a.href = url;
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => a.remove(), 1200);
+  }
+
+  function renderPDFStack() {
+    if (!state.pdfJobs.size) {
+      pdfStack.innerHTML = "";
+      return;
+    }
+    pdfStack.innerHTML = [...state.pdfJobs.values()].map((j) => {
+      const pct = Math.max(0, Math.min(100, j.progress || 0));
+      let tgBtn = "";
+      if (j.telegramSent) {
+        tgBtn = `<span style="font-size:0.74rem;color:var(--success,#16a34a);">✅ Enviado a Telegram</span>`;
+      } else if (j.telegramError) {
+        tgBtn = `<span style="font-size:0.72rem;color:var(--danger);">${esc(j.telegramError)}</span>`;
+      } else if (j.telegramQueued) {
+        tgBtn = `<span style="font-size:0.74rem;color:var(--primary);">📩 Se enviará a tu Telegram al terminar</span>`;
+      } else if (isLoggedIn()) {
+        tgBtn = `<button type="button" class="art-btn" data-pdf-tg="${esc(j.id)}">📩 Enviar a Telegram</button>`;
+      } else {
+        tgBtn = `<button type="button" class="art-btn" data-pdf-login="1">📲 Enviar a Telegram (login)</button>`;
+      }
+      const dlBtn = j.status === "ready"
+        ? `<a class="nav-pill active" href="/api/v1/pdf/jobs/${encodeURIComponent(j.id)}/download">Descargar</a>`
+        : "";
+      return `
+        <div class="lex-pdf-toast">
+          <div class="lex-pdf-toast-head">
+            <span>📄 ${esc(j.idBoe)}</span>
+            <span style="display:flex;align-items:center;gap:6px;">
+              <span>${pct}%</span>
+              <button type="button" class="lex-tab-close" data-pdf-dismiss="${esc(j.id)}" aria-label="Cerrar">×</button>
+            </span>
+          </div>
+          <div style="font-size:0.74rem;color:var(--text-muted);">${esc(j.phase || j.status)}${j.error ? " — " + esc(j.error) : ""}</div>
+          <div class="lex-pdf-progress-track"><div class="lex-pdf-progress-fill" style="width:${pct}%"></div></div>
+          <div class="lex-pdf-toast-actions">${dlBtn}${tgBtn}</div>
+        </div>`;
+    }).join("");
+
+    pdfStack.querySelectorAll("[data-pdf-dismiss]").forEach((btn) => {
+      btn.onclick = () => {
+        state.pdfJobs.delete(btn.dataset.pdfDismiss);
+        renderPDFStack();
+      };
+    });
+    pdfStack.querySelectorAll("[data-pdf-tg]").forEach((btn) => {
+      btn.onclick = async () => {
+        const id = btn.dataset.pdfTg;
+        const r = await fetch(`/api/v1/pdf/jobs/${encodeURIComponent(id)}/send-telegram`, {
+          method: "POST",
+          credentials: "same-origin",
+        });
+        const d = await r.json().catch(() => ({}));
+        if (r.ok && d.job) {
+          state.pdfJobs.set(id, d.job);
+          renderPDFStack();
+          pollPDFJob(id);
+        } else {
+          showSubtleToast("Telegram: " + esc(d.error || "no disponible"));
+        }
+      };
+    });
+    pdfStack.querySelectorAll("[data-pdf-login]").forEach((btn) => {
+      btn.onclick = () => togglePopover("account");
+    });
+  }
+
+  let toastTimer = null;
+  function showSubtleToast(htmlMsg, action) {
+    clearTimeout(toastTimer);
+    subtleToast.hidden = false;
+    let actHtml = "";
+    if (action && action.href) {
+      actHtml = `<a class="nav-pill active" href="${esc(action.href)}" target="_blank" rel="noopener noreferrer">${esc(action.label)}</a>`;
+    } else if (action && action.label) {
+      actHtml = `<button type="button" class="nav-pill active" id="lex-toast-act">${esc(action.label)}</button>`;
+    }
+    subtleToast.innerHTML = `<span style="flex:1;">${htmlMsg}</span>${actHtml}<button type="button" class="lex-tab-close" id="lex-toast-x" aria-label="Cerrar">×</button>`;
+    subtleToast.querySelector("#lex-toast-x").onclick = () => { subtleToast.hidden = true; };
+    const actBtn = subtleToast.querySelector("#lex-toast-act");
+    if (actBtn && action && typeof action.onClick === "function") {
+      actBtn.onclick = () => {
+        subtleToast.hidden = true;
+        action.onClick();
+      };
+    }
+    toastTimer = setTimeout(() => { subtleToast.hidden = true; }, 7500);
+  }
+
+  window.LEX_WORKSPACE = {
+    openTab: openInNewTab,
+    openAccount: () => togglePopover("account"),
+    openBookmarks: () => togglePopover("bookmarks"),
+    startPDF: startPDFJob,
+  };
+
+  document.addEventListener("DOMContentLoaded", mount);
+})();
