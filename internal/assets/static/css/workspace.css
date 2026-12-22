@@ -7,9 +7,17 @@ body.has-lex-bar #btn-ai-fab {
   display: none !important;
 }
 
+#lex-del-step2[hidden] {
+  display: none !important;
+}
+
+body.has-lex-bar .articulo-card {
+  scroll-margin-top: calc(var(--lex-topbar-real-h, 58px) + 58px);
+}
+
 #lex-tabs-bar {
   position: sticky;
-  top: var(--topbar-h, 58px);
+  top: var(--lex-topbar-real-h, var(--topbar-h, 58px));
   z-index: 28;
   display: flex;
   align-items: center;
@@ -144,7 +152,7 @@ body.has-lex-bar #btn-ai-fab {
 /* Popover panel for bookmarks / account / tabs sheet */
 .lex-popover {
   position: fixed;
-  top: calc(var(--topbar-h, 58px) + 46px);
+  top: calc(var(--lex-topbar-real-h, 58px) + 46px);
   right: 12px;
   z-index: 60;
   width: min(360px, calc(100vw - 24px));

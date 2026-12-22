@@ -628,19 +628,8 @@
   }
 
   async function deleteTelegramData() {
-    if (!confirm("¿Eliminar permanentemente tu registro de Telegram, sesiones y contador de uso en este servidor?")) return;
-    try {
-      const resp = await fetch("/api/v1/ai/auth/delete-me", { method: "POST", credentials: "same-origin" });
-      if (!resp.ok) {
-        const data = await resp.json().catch(() => ({}));
-        throw new Error(data.error || "No se pudieron borrar los datos.");
-      }
-      await fetchMe();
-      return true;
-    } catch (err) {
-      alert("Error: " + err.message);
-      return false;
-    }
+    window.location.href = "/privacidad#derechos";
+    return false;
   }
 
   function renderMessages() {

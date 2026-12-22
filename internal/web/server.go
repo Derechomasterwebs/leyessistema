@@ -58,6 +58,8 @@ type Server struct {
 	ai         *ai.Service
 	tg         *telegram.Service
 	guard      *guard.Guard
+	stopGuard  chan struct{}
+	closeOnce  sync.Once
 
 	templates map[string]*template.Template
 	staticFS  http.Handler
@@ -139,10 +141,28 @@ func NewServer(
 		ai:            aiSvc,
 		tg:            tgSvc,
 		guard:         g,
+		stopGuard:     stopGuard,
 		templates:     tmpls,
 		staticFS:      http.StripPrefix("/static/", http.FileServer(http.FS(subStatic))),
 		loginAttempts: map[string][]time.Time{},
 	}, nil
+}
+
+// Close stops background server monitors cleanly during shutdown.
+func (s *Server) Close() {
+	s.closeOnce.Do(func() {
+		if s.stopGuard != nil {
+			close(s.stopGuard)
+		}
+	})
+}
+
+// AllowBackgroundSync reports whether host resources allow periodic background sync work.
+func (s *Server) AllowBackgroundSync() bool {
+	if s.guard == nil {
+		return true
+	}
+	return s.guard.AllowBackgroundSync()
 }
 
 // Handler builds the root http.Handler with GZip compression and security headers.

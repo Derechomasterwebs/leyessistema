@@ -170,6 +170,14 @@ func (s *Server) handleAIDeleteMe(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "No hay sesión de Telegram activa."})
 		return
 	}
+	// Prevent bypassing the Telegram PIN confirmation required for full account deletion.
+	if s.tg != nil && s.tg.IsConfigured() {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error":    "Por seguridad, confirma el borrado con PIN de Telegram en /privacidad#derechos.",
+			"redirect": "/privacidad#derechos",
+		})
+		return
+	}
 	if err := s.tg.DeleteUser(r.Context(), u.TelegramID); err != nil {
 		log.Printf("[ai-auth] delete-me error for %d: %v", u.TelegramID, err)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "No se pudieron borrar tus datos."})

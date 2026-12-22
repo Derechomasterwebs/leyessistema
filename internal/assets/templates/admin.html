@@ -39,6 +39,9 @@
       Goroutines: {{.Guard.Goroutines}}
     </span>
   </div>
+  <form method="post" action="/admin/jobs/prune-pdf">
+    <button type="submit" class="art-btn">🧹 Podar caché PDF</button>
+  </form>
 </div>
 {{end}}
 
@@ -50,6 +53,7 @@
   <form method="post" action="/admin/jobs/remisiones"><button type="submit" class="nav-pill">🔗 Actualizar remisiones</button></form>
   <form method="post" action="/admin/jobs/reset-remisiones" onsubmit="return confirm('¿Marcar todas las normas para reprocesar sus relaciones y remisiones?');"><button type="submit" class="nav-pill">↺ Reprocesar remisiones</button></form>
   <form method="post" action="/admin/jobs/gc"><button type="submit" class="nav-pill">🧹 Garbage Collector</button></form>
+  <form method="post" action="/admin/jobs/recalc-blacklist" onsubmit="return confirm('¿Recalcular la lista negra según los años de retención de derogadas actuales ({{.Cfg.RetentionYears}} años)?');"><button type="submit" class="nav-pill">↺ Recalcular lista negra</button></form>
   <form method="post" action="/admin/jobs/alias-ia"><button type="submit" class="nav-pill">✨ Alias IA (Groq)</button></form>
   <form method="post" action="/admin/jobs/reset-alias-ia"><button type="submit" class="nav-pill">↺ Reset Alias IA</button></form>
   <form method="post" action="/admin/jobs/purge-celex" onsubmit="return confirm('¿Eliminar de SQLite las normas importadas anteriormente desde EUR-Lex (CELEX-*)?');"><button type="submit" class="nav-pill">🗑 Limpiar restos UE (CELEX)</button></form>

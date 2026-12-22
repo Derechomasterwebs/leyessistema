@@ -252,6 +252,18 @@
       document.body.prepend(bar);
     }
     document.body.classList.add("has-lex-bar");
+    if (header) {
+      const syncTopbarH = () => {
+        const h = Math.round(header.getBoundingClientRect().height || 58);
+        document.documentElement.style.setProperty("--lex-topbar-real-h", h + "px");
+      };
+      syncTopbarH();
+      if (window.ResizeObserver) {
+        new ResizeObserver(syncTopbarH).observe(header);
+      } else {
+        window.addEventListener("resize", syncTopbarH, { passive: true });
+      }
+    }
     document.body.appendChild(popover);
     document.body.appendChild(pdfStack);
     document.body.appendChild(subtleToast);
@@ -447,6 +459,7 @@
       if (window.LEX_AI && typeof window.LEX_AI.onNavigate === "function") {
         try { window.LEX_AI.onNavigate(); } catch {}
       }
+      bindPrivacyDeleteBox();
       syncFollowButtonUI();
 
       if (typeof opts.restoreScroll === "number") {
@@ -652,6 +665,7 @@
         await fetch("/api/v1/ai/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
         state.me = { ...state.me, status: "guest", user: null };
         state.follows.clear();
+        lastTabsHash = "";
         renderAccountBtn();
         renderAccountPopover();
         if (window.LEX_AI && window.LEX_AI.refreshAuth) window.LEX_AI.refreshAuth();
@@ -740,8 +754,13 @@
   function syncFollowButtonUI() {
     const btn = document.getElementById("btn-push-law");
     if (!btn) return;
+    if (state.me && state.me.botConfigured) {
+      btn.hidden = false;
+    }
     const idBoe = (btn.dataset.idBoe || "").toUpperCase();
     if (isLoggedIn() && state.follows.has(idBoe)) {
+      btn.classList.add("active");
+      btn.textContent = "🔔 Siguiendo";
       btn.title = "Siguiendo por notificación Push y Telegram";
     }
   }

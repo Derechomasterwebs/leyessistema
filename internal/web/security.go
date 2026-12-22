@@ -144,6 +144,11 @@ func (s *Server) handleUserDeletePIN(w http.ResponseWriter, r *http.Request) {
 	}
 
 	deletePINMu.Lock()
+	for tid, e := range deletePINStore {
+		if now.After(e.expiresAt) {
+			delete(deletePINStore, tid)
+		}
+	}
 	deletePINStore[u.TelegramID] = &deletePINEntry{
 		hash:      hashPIN(pin),
 		expiresAt: now.Add(5 * time.Minute),

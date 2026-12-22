@@ -141,7 +141,7 @@ func cmdServe(args []string) {
 	tgSvc.StartBot(ctx)
 
 	if cfg.EnableScheduler && cfg.SyncInterval > 0 {
-		go runScheduler(ctx, cfg, database, authStore, syncEng, remSvc, aliasSvc, pdfSvc)
+		go runScheduler(ctx, cfg, database, authStore, syncEng, remSvc, aliasSvc, pdfSvc, tgSvc, srv)
 	}
 
 	httpServer := &http.Server{
@@ -162,12 +162,13 @@ func cmdServe(args []string) {
 
 	<-ctx.Done()
 	log.Println("Cerrando leyesserver ordenadamente...")
+	srv.Close()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = httpServer.Shutdown(shutdownCtx)
 }
 
-func runScheduler(ctx context.Context, cfg config.Config, database *db.DB, authStore *auth.Store, syncEng *syncpkg.Engine, remSvc *remisiones.Service, aliasSvc *aliasia.Service, pdfSvc *pdf.Service) {
+func runScheduler(ctx context.Context, cfg config.Config, database *db.DB, authStore *auth.Store, syncEng *syncpkg.Engine, remSvc *remisiones.Service, aliasSvc *aliasia.Service, pdfSvc *pdf.Service, tgSvc *telegram.Service, srv *web.Server) {
 	ticker := time.NewTicker(cfg.SyncInterval)
 	defer ticker.Stop()
 	for {
@@ -175,12 +176,12 @@ func runScheduler(ctx context.Context, cfg config.Config, database *db.DB, authS
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			runSchedulerCycle(ctx, cfg, database, authStore, syncEng, remSvc, aliasSvc, pdfSvc)
+			runSchedulerCycle(ctx, cfg, database, authStore, syncEng, remSvc, aliasSvc, pdfSvc, tgSvc, srv)
 		}
 	}
 }
 
-func runSchedulerCycle(ctx context.Context, cfg config.Config, database *db.DB, authStore *auth.Store, syncEng *syncpkg.Engine, remSvc *remisiones.Service, aliasSvc *aliasia.Service, pdfSvc *pdf.Service) {
+func runSchedulerCycle(ctx context.Context, cfg config.Config, database *db.DB, authStore *auth.Store, syncEng *syncpkg.Engine, remSvc *remisiones.Service, aliasSvc *aliasia.Service, pdfSvc *pdf.Service, tgSvc *telegram.Service, srv *web.Server) {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("[scheduler] panic recuperado en ciclo periódico: %v", r)
@@ -188,6 +189,16 @@ func runSchedulerCycle(ctx context.Context, cfg config.Config, database *db.DB, 
 	}()
 	log.Println("[scheduler] Ejecutando ciclo periódico de sincronización...")
 	_ = authStore.CleanupExpired(ctx)
+	if tgSvc != nil {
+		_ = tgSvc.CleanupExpiredSessions(ctx)
+	}
+	if rem, freed := pdfSvc.PruneCache(pdf.DefaultCacheMaxBytes, pdf.DefaultCacheMaxAge); rem > 0 {
+		log.Printf("[scheduler] PDF cache pruned: %d files (%d KB)", rem, freed/1024)
+	}
+	if srv != nil && !srv.AllowBackgroundSync() {
+		log.Println("[scheduler] Omitiendo sync pesada temporalmente (servidor bajo presión de recursos).")
+		return
+	}
 	if res, err := syncEng.RunSync(ctx, cfg.SyncBatchLimit, false); err != nil {
 		log.Printf("[scheduler] sync warning: %v", err)
 	} else {
@@ -197,9 +208,6 @@ func runSchedulerCycle(ctx context.Context, cfg config.Config, database *db.DB, 
 	_, _ = syncEng.RunGC(ctx)
 	_, _ = remSvc.Run(ctx, cfg.RemisionesLimit)
 	_, _ = aliasSvc.Run(ctx, cfg.GroqDailyLimit, false)
-	if rem, freed := pdfSvc.PruneCache(pdf.DefaultCacheMaxBytes, pdf.DefaultCacheMaxAge); rem > 0 {
-		log.Printf("[scheduler] PDF cache pruned: %d files (%d KB)", rem, freed/1024)
-	}
 	_ = database.Optimize(ctx)
 }
 

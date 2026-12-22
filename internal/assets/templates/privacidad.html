@@ -94,10 +94,12 @@
         <button type="button" id="lex-btn-req-delete-pin" class="nav-pill" style="border-color:var(--danger,#dc2626);color:var(--danger,#dc2626);font-weight:700;">Solicitar PIN y borrar cuenta + datos locales</button>
         <button type="button" id="lex-btn-wipe-local-only" class="art-btn">Solo borrar datos locales de este navegador</button>
       </div>
-      <div id="lex-del-step2" hidden style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px;">
-        <input type="text" id="lex-del-pin-input" inputmode="numeric" maxlength="6" placeholder="PIN de 6 dígitos" class="filter-input" style="max-width:160px;">
-        <button type="button" id="lex-btn-confirm-delete-all" class="nav-pill" style="background:var(--danger,#dc2626);color:#fff;border-color:transparent;">Confirmar borrado definitivo</button>
-        <button type="button" id="lex-btn-cancel-delete" class="art-btn">Cancelar</button>
+      <div id="lex-del-step2" hidden style="margin-top:10px;">
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+          <input type="text" id="lex-del-pin-input" inputmode="numeric" maxlength="6" placeholder="PIN de 6 dígitos" class="filter-input" style="max-width:160px;">
+          <button type="button" id="lex-btn-confirm-delete-all" class="nav-pill" style="background:var(--danger,#dc2626);color:#fff;border-color:transparent;">Confirmar borrado definitivo</button>
+          <button type="button" id="lex-btn-cancel-delete" class="art-btn">Cancelar</button>
+        </div>
       </div>
     </div>
     <p style="margin-top:12px;">También tienes derecho a presentar una reclamación ante la Agencia Española de Protección de Datos (<a href="https://www.aepd.es" target="_blank" rel="noopener noreferrer">aepd.es</a>).</p>
