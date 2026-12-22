@@ -166,6 +166,7 @@ func (s *Server) handleAdminDashboard(w http.ResponseWriter, r *http.Request) {
 		Cfg             any
 		Flash           string
 		Stats           any
+		Guard           any
 		Runs            []runRow
 	}{
 		baseView:       bv,
@@ -182,6 +183,7 @@ func (s *Server) handleAdminDashboard(w http.ResponseWriter, r *http.Request) {
 		Cfg:            s.cfg,
 		Flash:          r.URL.Query().Get("msg"),
 		Stats:          stats,
+		Guard:          s.guard.Snapshot(),
 		Runs:           runs,
 	}, http.StatusOK)
 }
@@ -417,6 +419,11 @@ func (s *Server) handleAdminSaveConfig(w http.ResponseWriter, r *http.Request) {
 		ov["enable_scheduler"] = "true"
 	} else {
 		ov["enable_scheduler"] = "false"
+	}
+	if r.FormValue("tutorial_enabled") == "1" {
+		ov["tutorial_enabled"] = "true"
+	} else {
+		ov["tutorial_enabled"] = "false"
 	}
 
 	clearGroq := r.FormValue("clear_groq") == "1"

@@ -100,27 +100,30 @@
     return !!(state.me && state.me.user && state.me.status !== "guest");
   }
 
+  let lastTabsHash = "";
   function scheduleServerTabSync() {
     if (!isLoggedIn()) return;
     clearTimeout(state.syncTimer);
     state.syncTimer = setTimeout(() => {
+      const payloadTabs = state.tabs.map((t) => ({
+        id: t.id,
+        url: safeRelUrl(t.url),
+        title: t.title || "",
+        idBoe: t.idBoe || "",
+        bloque: t.bloque || "",
+        artSlug: t.artSlug || "",
+        fecha: t.fecha || "",
+        scrollY: Math.round(t.scrollY || 0),
+        active: t.id === state.activeTabId,
+      }));
+      const h = JSON.stringify(payloadTabs.map((t) => [t.id, t.url, t.title, t.fecha, t.active, Math.floor(t.scrollY / 200)]));
+      if (h === lastTabsHash) return;
+      lastTabsHash = h;
       fetch("/api/v1/user/tabs", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         credentials: "same-origin",
-        body: JSON.stringify({
-          tabs: state.tabs.map((t) => ({
-            id: t.id,
-            url: safeRelUrl(t.url),
-            title: t.title || "",
-            idBoe: t.idBoe || "",
-            bloque: t.bloque || "",
-            artSlug: t.artSlug || "",
-            fecha: t.fecha || "",
-            scrollY: Math.round(t.scrollY || 0),
-            active: t.id === state.activeTabId,
-          })),
-        }),
+        body: JSON.stringify({ tabs: payloadTabs }),
       }).catch(() => {});
     }, 900);
   }
@@ -591,9 +594,60 @@
           </div>
           ${botUrl ? `<a href="${esc(botUrl)}" target="_blank" rel="noopener noreferrer" class="nav-pill active" style="justify-content:center;text-align:center;">📲 Activar bot en Telegram (pulsar Iniciar)</a>
           <div style="font-size:0.71rem;color:var(--text-muted);">Pulsa <strong>Iniciar</strong> en Telegram una vez para permitir que el bot te envíe PDFs y avisos de reformas.</div>` : ""}
-          <button type="button" class="art-btn" id="lex-btn-logout" style="width:100%;">Cerrar sesión</button>
+          <details id="lex-sessions-details" style="border:1px solid var(--border,#e2e8f0);border-radius:8px;padding:7px 9px;background:var(--bg,#f8fafc);">
+            <summary style="cursor:pointer;font-size:0.78rem;font-weight:700;">🔒 Dispositivos y sesiones activas</summary>
+            <div id="lex-sessions-list" style="margin-top:8px;display:flex;flex-direction:column;gap:6px;font-size:0.74rem;color:var(--text-muted);">Cargando…</div>
+            <button type="button" class="art-btn" id="lex-btn-revoke-others" style="width:100%;margin-top:8px;">Cerrar otras sesiones</button>
+          </details>
+          <a href="/privacidad#derechos" class="art-btn" style="text-align:center;">Privacidad / Borrar mis datos</a>
+          <button type="button" class="art-btn" id="lex-btn-logout" style="width:100%;">Cerrar sesión en este dispositivo</button>
         </div>`;
       popover.querySelector("#lex-pop-close").onclick = closePopover;
+      const loadSessions = async () => {
+        const listEl = popover.querySelector("#lex-sessions-list");
+        if (!listEl) return;
+        try {
+          const r = await fetch("/api/v1/user/sessions", { credentials: "same-origin" });
+          if (!r.ok) { listEl.textContent = "No se pudieron cargar las sesiones."; return; }
+          const d = await r.json();
+          const sessions = d.sessions || [];
+          if (!sessions.length) { listEl.textContent = "Sin sesiones registradas."; return; }
+          listEl.innerHTML = sessions.map((s) => {
+            const seen = (s.lastSeenAt || s.createdAt || "").slice(0, 16).replace("T", " ");
+            return `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding:5px 6px;border-radius:6px;background:var(--surface,#fff);border:1px solid var(--border,#e2e8f0);">
+              <div>
+                <div style="color:var(--text,#0f172a);font-weight:600;">${esc(s.deviceLabel)}${s.isCurrent ? ` <span class="tag vigente" style="font-size:0.65rem;">Actual</span>` : ""}</div>
+                <div>${esc(s.ip || "IP oculta")} · ${esc(seen)}</div>
+              </div>
+              ${!s.isCurrent ? `<button type="button" class="lex-tab-close" data-revoke-sid="${esc(s.id)}" title="Cerrar esta sesión">×</button>` : ""}
+            </div>`;
+          }).join("");
+          listEl.querySelectorAll("[data-revoke-sid]").forEach((btn) => {
+            btn.onclick = async () => {
+              await fetch(`/api/v1/user/sessions/${encodeURIComponent(btn.dataset.revokeSid)}`, {
+                method: "DELETE",
+                credentials: "same-origin",
+              }).catch(() => {});
+              loadSessions();
+            };
+          });
+        } catch {
+          listEl.textContent = "Error cargando sesiones.";
+        }
+      };
+      const det = popover.querySelector("#lex-sessions-details");
+      if (det) det.ontoggle = () => { if (det.open) loadSessions(); };
+      popover.querySelector("#lex-btn-revoke-others").onclick = async () => {
+        const r = await fetch("/api/v1/user/sessions/revoke-others", {
+          method: "POST",
+          credentials: "same-origin",
+        });
+        if (r.ok) {
+          const d = await r.json().catch(() => ({}));
+          showSubtleToast(`🔒 Se cerraron ${d.revoked || 0} otras sesiones.`);
+          loadSessions();
+        }
+      };
       popover.querySelector("#lex-btn-logout").onclick = async () => {
         await fetch("/api/v1/ai/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
         state.me = { ...state.me, status: "guest", user: null };
@@ -843,6 +897,123 @@
     toastTimer = setTimeout(() => { subtleToast.hidden = true; }, 7500);
   }
 
+  function wipeLocalBrowserData() {
+    const keys = [
+      TABS_KEY, BM_KEY, "lex_favorite_laws_v1", "lex_search_history_v1",
+      "lex_user_profile_v2", "lex_ai_chats_v1", "lex_ai_byok_v1",
+    ];
+    keys.forEach((k) => { try { localStorage.removeItem(k); } catch {} });
+    try { sessionStorage.clear(); } catch {}
+  }
+
+  function bindPrivacyDeleteBox() {
+    const box = document.getElementById("lex-privacy-delete-box");
+    if (!box) return;
+    const statusEl = document.getElementById("lex-del-status");
+    const step1 = document.getElementById("lex-del-step1");
+    const step2 = document.getElementById("lex-del-step2");
+    const pinInput = document.getElementById("lex-del-pin-input");
+    const btnReq = document.getElementById("lex-btn-req-delete-pin");
+    const btnLocal = document.getElementById("lex-btn-wipe-local-only");
+    const btnConfirm = document.getElementById("lex-btn-confirm-delete-all");
+    const btnCancel = document.getElementById("lex-btn-cancel-delete");
+
+    if (btnLocal) {
+      btnLocal.onclick = () => {
+        if (!confirm("¿Borrar todos los datos locales guardados en este navegador (pestañas, marcadores, favoritas, chats y perfil)?")) return;
+        wipeLocalBrowserData();
+        statusEl.innerHTML = "✅ Datos locales de este navegador eliminados.";
+      };
+    }
+    if (btnReq) {
+      btnReq.onclick = async () => {
+        if (!isLoggedIn()) {
+          statusEl.innerHTML = "ℹ️ No hay sesión de Telegram iniciada en este navegador. Puedes usar «Solo borrar datos locales».";
+          return;
+        }
+        statusEl.textContent = "Enviando PIN de seguridad a tu Telegram…";
+        const r = await fetch("/api/v1/user/delete-pin", { method: "POST", credentials: "same-origin" });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) {
+          statusEl.textContent = "❌ " + (d.error || "No se pudo enviar el PIN.");
+          return;
+        }
+        if (d.pinRequired === false) {
+          if (!confirm("El bot de Telegram no está configurado. ¿Confirmas borrar todos tus datos en el servidor y este navegador?")) return;
+          const dr = await fetch("/api/v1/user/delete-all", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", body: "{}" });
+          if (dr.ok) {
+            wipeLocalBrowserData();
+            statusEl.innerHTML = "✅ Todos tus datos han sido eliminados definitivamente.";
+          }
+          return;
+        }
+        statusEl.innerHTML = "📲 Te hemos enviado un <strong>PIN de 6 dígitos</strong> a tu Telegram (caduca en 5 minutos). Introdúcelo aquí para confirmar:";
+        step1.hidden = true;
+        step2.hidden = false;
+        if (pinInput) pinInput.focus();
+      };
+    }
+    if (btnCancel) {
+      btnCancel.onclick = () => {
+        step2.hidden = true;
+        step1.hidden = false;
+        if (pinInput) pinInput.value = "";
+        statusEl.textContent = "Borrado cancelado.";
+      };
+    }
+    if (btnConfirm) {
+      btnConfirm.onclick = async () => {
+        const pin = (pinInput?.value || "").trim();
+        if (!/^\d{6}$/.test(pin)) {
+          statusEl.textContent = "Introduce los 6 dígitos del PIN recibido en Telegram.";
+          return;
+        }
+        statusEl.textContent = "Verificando PIN y borrando datos…";
+        const r = await fetch("/api/v1/user/delete-all", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify({ pin }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) {
+          statusEl.textContent = "❌ " + (d.error || "No se pudo completar el borrado.");
+          return;
+        }
+        wipeLocalBrowserData();
+        step2.hidden = true;
+        statusEl.innerHTML = "✅ Cuenta, pestañas, marcadores, seguimientos, sesiones y datos locales eliminados definitivamente.";
+        state.me = { ...state.me, status: "guest", user: null };
+        state.follows.clear();
+        state.bookmarks = [];
+        renderAccountBtn();
+      };
+    }
+  }
+
+  function maybeShowTutorialHint() {
+    if (document.body.dataset.tutorialEnabled !== "1") return;
+    if (localStorage.getItem("lex_tour_seen_v1") === "1") return;
+    if (window.location.pathname === "/privacidad") return;
+    setTimeout(() => {
+      if (localStorage.getItem("lex_tour_seen_v1") === "1") return;
+      showSubtleToast(
+        "👋 ¿Primera vez por aquí? Te enseñamos en 20 s las pestañas, marcadores, PDFs y la IA.",
+        {
+          label: "Ver guía",
+          onClick: () => {
+            if (window.LEX_PERSONALIZER && typeof window.LEX_PERSONALIZER.startTour === "function") {
+              window.LEX_PERSONALIZER.startTour();
+            }
+          },
+        },
+      );
+      localStorage.setItem("lex_tour_seen_v1", "1");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { subtleToast.hidden = true; }, 12000);
+    }, 1800);
+  }
+
   window.LEX_WORKSPACE = {
     openTab: openInNewTab,
     openAccount: () => togglePopover("account"),
@@ -850,5 +1021,9 @@
     startPDF: startPDFJob,
   };
 
-  document.addEventListener("DOMContentLoaded", mount);
+  document.addEventListener("DOMContentLoaded", () => {
+    mount();
+    bindPrivacyDeleteBox();
+    maybeShowTutorialHint();
+  });
 })();

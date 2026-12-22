@@ -25,6 +25,7 @@ import (
 	"github.com/Derechomasterwebs/leyessistema/internal/config"
 	"github.com/Derechomasterwebs/leyessistema/internal/cronicas"
 	"github.com/Derechomasterwebs/leyessistema/internal/db"
+	"github.com/Derechomasterwebs/leyessistema/internal/guard"
 	"github.com/Derechomasterwebs/leyessistema/internal/pdf"
 	"github.com/Derechomasterwebs/leyessistema/internal/push"
 	"github.com/Derechomasterwebs/leyessistema/internal/remisiones"
@@ -56,6 +57,7 @@ type Server struct {
 	push       *push.Service
 	ai         *ai.Service
 	tg         *telegram.Service
+	guard      *guard.Guard
 
 	templates map[string]*template.Template
 	staticFS  http.Handler
@@ -106,6 +108,21 @@ func NewServer(
 		}
 	}
 
+	g := guard.New(cfg.PDFCacheDir)
+	if pdfSvc != nil {
+		g.SetOnLevelChange(func(level string, snap guard.Snapshot) {
+			if level == guard.LevelPressure {
+				removed, freed := pdfSvc.PruneCache(pdf.DefaultCacheMaxBytes/2, 7*24*time.Hour)
+				log.Printf("[guard] PRESIÓN (%s) — caché PDF podada: %d archivos (%.1f MB)", snap.Reason, removed, float64(freed)/(1<<20))
+			} else if level == guard.LevelCritical {
+				removed, freed := pdfSvc.PruneCache(50<<20, 24*time.Hour)
+				log.Printf("[guard] CRÍTICO (%s) — poda agresiva caché PDF: %d archivos (%.1f MB)", snap.Reason, removed, float64(freed)/(1<<20))
+			}
+		})
+	}
+	stopGuard := make(chan struct{})
+	g.Start(stopGuard, 5*time.Second)
+
 	return &Server{
 		cfg:           cfg,
 		version:       version,
@@ -121,6 +138,7 @@ func NewServer(
 		push:          pushSvc,
 		ai:            aiSvc,
 		tg:            tgSvc,
+		guard:         g,
 		templates:     tmpls,
 		staticFS:      http.StripPrefix("/static/", http.FileServer(http.FS(subStatic))),
 		loginAttempts: map[string][]time.Time{},
@@ -169,6 +187,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/user/follows/status", s.handleUserFollowStatus)
 	mux.HandleFunc("POST /api/v1/user/follows", s.handleUserFollowsPost)
 	mux.HandleFunc("DELETE /api/v1/user/follows/{idBoe}", s.handleUserFollowsDelete)
+	mux.HandleFunc("GET /api/v1/user/sessions", s.handleUserSessionsGet)
+	mux.HandleFunc("POST /api/v1/user/sessions/revoke-others", s.handleUserSessionsRevokeOthers)
+	mux.HandleFunc("DELETE /api/v1/user/sessions/{id}", s.handleUserSessionRevokeOne)
+	mux.HandleFunc("POST /api/v1/user/delete-pin", s.handleUserDeletePIN)
+	mux.HandleFunc("POST /api/v1/user/delete-all", s.handleUserDeleteAll)
 	mux.HandleFunc("POST /api/v1/pdf/jobs", s.handlePDFJobCreate)
 	mux.HandleFunc("GET /api/v1/pdf/jobs/{id}", s.handlePDFJobStatus)
 	mux.HandleFunc("GET /api/v1/pdf/jobs/{id}/download", s.handlePDFJobDownload)
@@ -206,8 +229,9 @@ type baseView struct {
 	CaseDateHuman  string
 	AmbitoFilter   string
 	CCAAFilter     string
-	NovedadesCount int
-	Version        string
+	NovedadesCount  int
+	Version         string
+	TutorialEnabled bool
 }
 
 func (s *Server) newBaseView(r *http.Request, title, desc, canonPath string, noIndex bool) baseView {
@@ -226,17 +250,18 @@ func (s *Server) newBaseView(r *http.Request, title, desc, canonPath string, noI
 		canonPath = "/" + canonPath
 	}
 	return baseView{
-		Title:          title,
-		Description:    desc,
-		CanonicalURL:   s.cfg.SiteURL + canonPath,
-		NoIndex:        noIndex,
-		SearchQuery:    strings.TrimSpace(r.URL.Query().Get("q")),
-		CaseDate:       cd,
-		CaseDateHuman:  boe.FormatDateHuman(cd),
-		AmbitoFilter:   ambito,
-		CCAAFilter:     ccaa,
-		NovedadesCount: novCount,
-		Version:        s.version,
+		Title:           title,
+		Description:     desc,
+		CanonicalURL:    s.cfg.SiteURL + canonPath,
+		NoIndex:         noIndex,
+		SearchQuery:     strings.TrimSpace(r.URL.Query().Get("q")),
+		CaseDate:        cd,
+		CaseDateHuman:   boe.FormatDateHuman(cd),
+		AmbitoFilter:    ambito,
+		CCAAFilter:      ccaa,
+		NovedadesCount:  novCount,
+		Version:         s.version,
+		TutorialEnabled: s.cfg.TutorialEnabled,
 	}
 }
 

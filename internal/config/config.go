@@ -40,6 +40,7 @@ type Config struct {
 	PDFToTextBin           string
 	EnableScheduler        bool
 	CookieSecureAuto       bool
+	TutorialEnabled        bool
 }
 
 // Load reads configuration from environment variables. If envPath is provided
@@ -94,6 +95,7 @@ func Load(envPath string) Config {
 		PDFToTextBin:           getEnv("PDFTOTEXT_BIN", "pdftotext"),
 		EnableScheduler:        getEnvBool("ENABLE_SCHEDULER", true),
 		CookieSecureAuto:       getEnvBool("COOKIE_SECURE_AUTO", true),
+		TutorialEnabled:        getEnvBool("TUTORIAL_ENABLED", true),
 	}
 }
 
@@ -171,6 +173,14 @@ func (c *Config) ApplyOverrides(ov map[string]string) {
 	}
 	if f, err := strconv.ParseFloat(strings.TrimSpace(ov["boe_rps"]), 64); err == nil && f > 0 && f <= 20 {
 		c.BOERPS = f
+	}
+	if v, ok := ov["tutorial_enabled"]; ok {
+		lv := strings.ToLower(strings.TrimSpace(v))
+		if lv == "0" || lv == "false" || lv == "no" || lv == "off" {
+			c.TutorialEnabled = false
+		} else if lv == "1" || lv == "true" || lv == "yes" || lv == "on" {
+			c.TutorialEnabled = true
+		}
 	}
 	if n, err := strconv.Atoi(strings.TrimSpace(ov["boe_workers"])); err == nil && n >= 1 && n <= 8 {
 		c.BOEWorkers = n

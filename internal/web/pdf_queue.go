@@ -158,6 +158,13 @@ func (s *Server) handlePDFJobCreate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "Origen no autorizado."})
 		return
 	}
+	if s.guard != nil {
+		if ok, reason := s.guard.AllowHeavyTask(); !ok {
+			w.Header().Set("Retry-After", "60")
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": reason})
+			return
+		}
+	}
 	if s.pdfQueue == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "Cola de PDFs no inicializada."})
 		return

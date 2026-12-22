@@ -27,6 +27,21 @@
   <div class="law-card"><strong>{{.Stats.TokensActivos}}</strong><span style="color:var(--text-muted);font-size:0.84rem;">Tokens admin activos</span></div>
 </div>
 
+{{if .Guard}}
+<div class="articulo-card" style="margin-bottom:20px;display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:space-between;">
+  <div style="font-size:0.86rem;">
+    <strong>Salud y autoprotección del servidor:</strong>
+    {{if eq .Guard.Level "normal"}}<span class="tag vigente">🟢 Normal</span>{{else if eq .Guard.Level "pressure"}}<span class="tag vacatio">🟡 Presión ({{.Guard.Reason}})</span>{{else}}<span class="tag derogado">🔴 Supervivencia ({{.Guard.Reason}})</span>{{end}}
+    <span style="color:var(--text-muted);margin-left:8px;">
+      RAM host: {{printf "%.1f" .Guard.HostMemPct}}% (libre {{.Guard.HostMemAvailMB}} MB) ·
+      Disco libre: {{.Guard.DiskFreeMB}} MB ·
+      Go heap: {{printf "%.1f" .Guard.GoAllocMB}} MB ·
+      Goroutines: {{.Guard.Goroutines}}
+    </span>
+  </div>
+</div>
+{{end}}
+
 <h2>Acciones de sincronización y mantenimiento</h2>
 <div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:28px;">
   <form method="post" action="/admin/jobs/sync"><button type="submit" class="nav-pill active">▶ Sincronizar BOE (lote)</button></form>
@@ -133,6 +148,9 @@
     </label>
     <label style="display:flex;align-items:center;gap:6px;font-size:0.85rem;padding-top:18px;">
       <input type="checkbox" name="enable_scheduler" value="1" {{if .Cfg.EnableScheduler}}checked{{end}}> Scheduler automático activo
+    </label>
+    <label style="display:flex;align-items:center;gap:6px;font-size:0.85rem;padding-top:18px;">
+      <input type="checkbox" name="tutorial_enabled" value="1" {{if .Cfg.TutorialEnabled}}checked{{end}}> Mostrar aviso de tutorial a usuarios nuevos
     </label>
     <div style="grid-column:1 / -1;display:flex;justify-content:flex-end;margin-top:6px;">
       <button type="submit" class="nav-pill active">Guardar configuración</button>

@@ -108,7 +108,7 @@ func (s *Server) handleAITelegramAuth(w http.ResponseWriter, r *http.Request) {
 		}(u)
 	}
 
-	rawToken, exp, err := s.tg.CreateSession(r.Context(), u.TelegramID)
+	rawToken, exp, err := s.tg.CreateSessionWithMeta(r.Context(), u.TelegramID, clientIP(r), r.UserAgent())
 	if err != nil {
 		log.Printf("[ai-auth] create session error for %d: %v", u.TelegramID, err)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "No se pudo crear la sesión."})
@@ -203,6 +203,13 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 	if !s.isSameOrigin(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "Origen no autorizado."})
 		return
+	}
+	if s.guard != nil {
+		if ok, reason := s.guard.AllowHeavyTask(); !ok {
+			w.Header().Set("Retry-After", "60")
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": reason})
+			return
+		}
 	}
 	if s.ai == nil || !s.ai.HasAnyKey() {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "El servidor no tiene claves IA (Groq/Gemini) configuradas en /admin. Puedes usar el modo 'Mi API (BYOK)'."})
