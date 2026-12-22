@@ -59,6 +59,17 @@ type normCacheEntry struct {
 	exp    time.Time
 }
 
+type ragCacheEntry struct {
+	out  string
+	refs []SourceRef
+	exp  time.Time
+}
+
+const (
+	ragCacheTTL     = 10 * time.Minute
+	ragCacheMaxSize = 256
+)
+
 // Tools provides direct SQLite RAG access over laws, articles, history, remisiones,
 // Supreme Court chronicles, sentencias and recent BOE updates.
 type Tools struct {
@@ -67,6 +78,7 @@ type Tools struct {
 
 	mu        sync.RWMutex
 	normCache map[string]normCacheEntry
+	ragCache  map[string]ragCacheEntry
 }
 
 func NewTools(database *db.DB, searchSvc *search.Service) *Tools {
@@ -74,6 +86,7 @@ func NewTools(database *db.DB, searchSvc *search.Service) *Tools {
 		db:        database,
 		search:    searchSvc,
 		normCache: map[string]normCacheEntry{},
+		ragCache:  map[string]ragCacheEntry{},
 	}
 }
 
@@ -160,7 +173,44 @@ func (t *Tools) Definitions() []ToolDef {
 }
 
 // Execute runs a named tool and returns JSON output plus discovered SourceRefs for UI display.
+// Public read-only BOE tools are cached briefly in memory (zero user data).
 func (t *Tools) Execute(ctx context.Context, name, rawArgs string, fallbackDate string) (string, []SourceRef) {
+	cacheable := name == "buscar_legislacion" || name == "leer_articulos" || name == "ver_concordancias"
+	var cacheKey string
+	if cacheable {
+		cacheKey = canonicalToolCallKey(name, rawArgs) + "|d=" + sanitizeDate(fallbackDate)
+		t.mu.RLock()
+		entry, ok := t.ragCache[cacheKey]
+		t.mu.RUnlock()
+		if ok && time.Now().Before(entry.exp) {
+			return entry.out, entry.refs
+		}
+	}
+	out, refs := t.executeUncached(ctx, name, rawArgs, fallbackDate)
+	if cacheable && out != "" && !strings.HasPrefix(out, "ERROR:") {
+		t.mu.Lock()
+		if len(t.ragCache) >= ragCacheMaxSize {
+			now := time.Now()
+			for k, v := range t.ragCache {
+				if now.After(v.exp) || len(t.ragCache) >= ragCacheMaxSize {
+					delete(t.ragCache, k)
+					if len(t.ragCache) < ragCacheMaxSize/2 {
+						break
+					}
+				}
+			}
+		}
+		t.ragCache[cacheKey] = ragCacheEntry{
+			out:  out,
+			refs: refs,
+			exp:  time.Now().Add(ragCacheTTL),
+		}
+		t.mu.Unlock()
+	}
+	return out, refs
+}
+
+func (t *Tools) executeUncached(ctx context.Context, name, rawArgs string, fallbackDate string) (string, []SourceRef) {
 	var args map[string]any
 	_ = json.Unmarshal([]byte(rawArgs), &args)
 
@@ -932,13 +982,32 @@ func (t *Tools) GetNovedades(ctx context.Context, limit int) (string, []SourceRe
 	return strings.TrimSpace(sb.String()), refs
 }
 
+// anchorConcepts maps high-frequency Spanish legal concepts to canonical anchor articles.
+// They are only included in context when actually resolved and read from the local SQLite database.
+var anchorConcepts = []struct {
+	needle string
+	law    string
+	arts   []string
+}{
+	{"legitima defensa", "CP", []string{"20"}},
+	{"estado de necesidad", "CP", []string{"20"}},
+	{"responsabilidad civil extracontractual", "CC", []string{"1902"}},
+	{"silencio administrativo", "LPAC", []string{"24"}},
+	{"recurso de alzada", "LPAC", []string{"121", "122"}},
+	{"recurso de reposicion", "LPAC", []string{"123", "124"}},
+	{"prescripcion acciones personales", "CC", []string{"1964"}},
+	{"despido disciplinario", "ET", []string{"54", "55"}},
+	{"despido improcedente", "ET", []string{"56"}},
+	{"tutela judicial efectiva", "CE", []string{"24"}},
+	{"derecho al honor", "CE", []string{"18"}},
+	{"clausula penal", "CC", []string{"1152"}},
+	{"enriquecimiento injusto", "CC", []string{"1895"}},
+}
+
 // PreloadCitations scans a question for direct article citations (e.g. "art. 138 CP", "art. 1902 del Código Civil")
-// and returns authoritative text snippets before the first LLM turn.
+// or classic legal concepts and returns authoritative text snippets before the first LLM turn.
 func (t *Tools) PreloadCitations(ctx context.Context, question, fecha string) (string, []SourceRef) {
 	matches := rxCitas.FindAllStringSubmatch(question, 6)
-	if len(matches) == 0 {
-		return "", nil
-	}
 	grouped := map[string][]string{}
 	order := []string{}
 	stopLaws := map[string]bool{
@@ -965,6 +1034,27 @@ func (t *Tools) PreloadCitations(ctx context.Context, question, fecha string) (s
 		for _, n := range nums {
 			grouped[k] = append(grouped[k], strings.TrimSpace(n))
 		}
+	}
+
+	// If no explicit article was cited, check verified anchor concepts (zero LLM/API cost).
+	if len(order) == 0 {
+		qNorm := strings.ToLower(boe.StripAccents(question))
+		for _, ac := range anchorConcepts {
+			if strings.Contains(qNorm, ac.needle) {
+				k := strings.ToLower(boe.StripAccents(ac.law))
+				if _, exists := grouped[k]; !exists {
+					order = append(order, ac.law)
+				}
+				grouped[k] = append(grouped[k], ac.arts...)
+				if len(order) >= 2 {
+					break
+				}
+			}
+		}
+	}
+
+	if len(order) == 0 {
+		return "", nil
 	}
 
 	var parts []string

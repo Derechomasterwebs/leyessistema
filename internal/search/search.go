@@ -106,11 +106,52 @@ var spanishStopwords = map[string]bool{
 	"que": true, "un": true, "una": true, "unos": true, "unas": true, "se": true,
 	"su": true, "sus": true, "es": true, "son": true, "o": true, "y": true,
 	"lo": true, "le": true, "les": true, "sobre": true, "entre": true, "art": true,
-	"articulo": true,
+	"articulo": true, "articulos": true,
+	// Conversational noise from natural-language questions (fallback keeps them if query would be empty).
+	"como": true, "cuando": true, "donde": true, "cual": true, "cuales": true,
+	"cuanto": true, "cuantos": true, "cuanta": true, "cuantas": true, "quien": true,
+	"puedo": true, "puede": true, "pueden": true, "debo": true, "debe": true, "deben": true,
+	"hay": true, "tengo": true, "tiene": true, "tienen": true, "quiero": true, "necesito": true,
+	"dice": true, "dicen": true, "segun": true, "caso": true, "hacer": true,
+	"esta": true, "este": true, "estos": true, "estas": true, "eso": true, "esa": true,
+	"tras": true, "ante": true, "bajo": true, "hacia": true, "hasta": true, "desde": true,
+	"todo": true, "toda": true, "cada": true, "mas": true, "menos": true, "muy": true,
+	"tambien": true, "pero": true, "porque": true,
+}
+
+// searchSynonyms maps everyday terms to statutory Spanish equivalents used in FTS5 OR groups.
+var searchSynonyms = map[string][]string{
+	"despido":      {"despido", "extincion", "indemnizacion"},
+	"alquiler":     {"arrendamiento", "arrendador", "arrendatario"},
+	"casero":       {"arrendador", "arrendamiento"},
+	"inquilino":    {"arrendatario", "arrendamiento"},
+	"fianza":       {"fianza", "garantia", "arrendamiento"},
+	"hipoteca":     {"hipoteca", "hipotecaria", "garantia"},
+	"herencia":     {"herencia", "sucesion", "testamento", "legitima"},
+	"divorcio":     {"divorcio", "separacion", "nulidad"},
+	"custodia":     {"guarda", "custodia", "potestad"},
+	"multa":        {"multa", "sancion", "pecuniaria"},
+	"estafa":       {"estafa", "defraudacion", "engano"},
+	"robo":         {"robo", "hurto"},
+	"lesiones":     {"lesiones", "integridad"},
+	"impago":       {"impago", "incumplimiento", "mora"},
+	"reclamar":     {"reclamacion", "accion", "demanda"},
+	"plazo":        {"plazo", "termino", "prescripcion", "caducidad"},
+	"caduca":       {"caducidad", "prescripcion", "plazo"},
+	"prescribe":    {"prescripcion", "plazo"},
+	"autonomo":     {"autonomo", "reta"},
+	"vacaciones":   {"vacaciones", "permiso", "descanso"},
+	"clausula":     {"clausula", "abusiva", "condiciones"},
+	"consumidor":   {"consumidor", "usuario"},
+	"proteccion":   {"proteccion", "datos", "privacidad"},
+	"silencio":     {"silencio", "administrativo", "estimatorio", "desestimatorio"},
+	"recurso":      {"recurso", "alzada", "reposicion", "casacion", "apelacion"},
+	"indemnizacion": {"indemnizacion", "resarcimiento", "perjuicios", "danos"},
 }
 
 // Global searches direct citations ("art 1902 cc"), norms (alias/ID/title/FTS5),
-// articles (FTS5 + bm25 + quoted phrases) and Supreme Court notes (FTS5).
+// articles (FTS5 + bm25 + quoted phrases + OR-group synonym expansion + RRF fusion)
+// and Supreme Court notes (FTS5).
 func (s *Service) Global(ctx context.Context, rawQ, ambitoFilter, caseDate string, limit int) (GlobalResult, error) {
 	q := strings.TrimSpace(rawQ)
 	res := GlobalResult{Query: q}
@@ -137,21 +178,41 @@ func (s *Service) Global(ctx context.Context, rawQ, ambitoFilter, caseDate strin
 	}
 	res.Normas = s.searchNorms(ctx, normQuery, rawWords, ambitoFilter, caseDate, 12)
 
-	// 2. Match articles via FTS5 (prefix match + exact quoted phrases)
+	// 2. Match articles via FTS5 (strict AND + exact quoted phrases)
 	ftsExpr := buildFTSQueryWithPhrases(rawWords, phrases)
 	if ftsExpr != "" {
-		res.Articulos = s.searchArticlesFTS(ctx, ftsExpr, ambitoFilter, caseDate, limit)
-		// Fuzzy fallback if no article results and no quoted phrase constraint
+		strictHits := s.searchArticlesFTS(ctx, ftsExpr, rawWords, ambitoFilter, caseDate, limit)
+		res.Articulos = strictHits
+
+		// 2b. Synonym OR-group expansion fused via RRF when strict results are sparse.
+		if len(res.Articulos) < 6 && len(rawWords) > 0 {
+			if synExpr := buildFTSSynonymQuery(rawWords, phrases); synExpr != "" && synExpr != ftsExpr {
+				synHits := s.searchArticlesFTS(ctx, synExpr, rawWords, ambitoFilter, caseDate, limit)
+				if len(synHits) > 0 {
+					res.Articulos = fuseArticlesRRF(strictHits, synHits, limit)
+				}
+			}
+		}
+
+		// 2c. Relaxed OR fallback for multi-word natural-language queries with zero hits.
+		if len(res.Articulos) == 0 && len(phrases) == 0 && len(rawWords) >= 2 {
+			if orExpr := buildFTSRelaxedORQuery(rawWords); orExpr != "" {
+				res.Articulos = s.searchArticlesFTS(ctx, orExpr, rawWords, ambitoFilter, caseDate, limit)
+			}
+		}
+
+		// 2d. Fuzzy typo fallback if still no article results and no quoted phrase constraint.
 		if len(res.Articulos) == 0 && len(phrases) == 0 && len(rawWords) > 0 {
 			correctedWords, corrs := s.fuzzyCorrectTerms(ctx, rawWords)
 			if len(corrs) > 0 {
 				res.Corrections = corrs
 				res.Terms = correctedWords
 				if corrExpr := buildFTSQuery(correctedWords); corrExpr != "" {
-					res.Articulos = s.searchArticlesFTS(ctx, corrExpr, ambitoFilter, caseDate, limit)
+					res.Articulos = s.searchArticlesFTS(ctx, corrExpr, correctedWords, ambitoFilter, caseDate, limit)
 				}
 			}
 		}
+
 		// 3. Match Supreme Court jurisprudence notes & uploaded sentencias
 		res.Juris = s.searchJurisFTS(ctx, ftsExpr, caseDate, 10)
 		res.Sentencias = s.searchSentenciasFTS(ctx, ftsExpr, caseDate, 12)
@@ -341,8 +402,11 @@ func (s *Service) searchNorms(ctx context.Context, rawQ string, words []string, 
 	return scored
 }
 
-func (s *Service) searchArticlesFTS(ctx context.Context, ftsExpr, ambitoFilter, caseDate string, limit int) []ArticleHit {
-	sqlLimit := limit * 2
+func (s *Service) searchArticlesFTS(ctx context.Context, ftsExpr string, queryWords []string, ambitoFilter, caseDate string, limit int) []ArticleHit {
+	sqlLimit := limit * 3
+	if sqlLimit < 40 {
+		sqlLimit = 40
+	}
 	if ambitoFilter != "" && ambitoFilter != "all" {
 		sqlLimit = limit * 8
 		if sqlLimit < 160 {
@@ -351,9 +415,10 @@ func (s *Service) searchArticlesFTS(ctx context.Context, ftsExpr, ambitoFilter, 
 	}
 	rows, err := s.db.SQL().QueryContext(ctx,
 		`SELECT f.id_boe, n.titulo, n.ambito, n.relevancia, n.fecha_publicacion,
+		        COALESCE(n.estatus_derogacion, ''), COALESCE(n.vigencia_agotada, ''),
 		        f.bloque_slug, f.art_slug, f.titulo,
 		        snippet(fts_articulos, 4, '<mark>', '</mark>', '…', 30) AS snip,
-		        bm25(fts_articulos, 0, 0, 0, 2.0, 1.0) AS rank
+		        bm25(fts_articulos, 0, 0, 0, 2.5, 1.0) AS rank
 		 FROM fts_articulos f
 		 JOIN normas n ON n.id_boe = f.id_boe
 		 WHERE f.fts_articulos MATCH ?
@@ -370,10 +435,10 @@ func (s *Service) searchArticlesFTS(ctx context.Context, ftsExpr, ambitoFilter, 
 	for rows.Next() {
 		var h ArticleHit
 		var rel int
-		var fPub, snip string
+		var fPub, estDer, vigAgot, snip string
 		var rank float64
 		if err := rows.Scan(&h.IDBOE, &h.NormaTitulo, &h.Ambito, &rel, &fPub,
-			&h.BloqueSlug, &h.ArtSlug, &h.ArtTitulo, &snip, &rank); err != nil {
+			&estDer, &vigAgot, &h.BloqueSlug, &h.ArtSlug, &h.ArtTitulo, &snip, &rank); err != nil {
 			continue
 		}
 		if !MatchAmbitoNorm(h.Ambito, h.NormaTitulo, ambitoFilter) {
@@ -387,14 +452,39 @@ func (s *Service) searchArticlesFTS(ctx context.Context, ftsExpr, ambitoFilter, 
 		h.SnippetHTML = template.HTML(sanitizeSnippet(snip))
 		h.NumArt = strings.TrimPrefix(h.ArtSlug, "art-")
 		// Combine negative bm25 (lower is better) with relevance boost
-		h.Score = -rank + float64(rel-2)*0.35
+		score := -rank + float64(rel-2)*0.35
 		if strings.Contains(strings.ToLower(h.Ambito), "estatal") {
-			h.Score += 0.5
+			score += 0.5
 		}
+		// Prefer currently active norms when Time Machine is off.
+		if caseDate == "" && (estDer == "S" || vigAgot == "S") {
+			score -= 2.2
+		}
+		// Boost when query words appear directly in the article title.
+		if len(queryWords) > 0 && h.ArtTitulo != "" {
+			titNorm := normPlain(h.ArtTitulo)
+			for _, w := range queryWords {
+				if len(w) >= 3 && strings.Contains(titNorm, w) {
+					score += 0.85
+				}
+			}
+		}
+		h.Score = score
 		out = append(out, h)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Score > out[j].Score })
+
+	// Apply gentle per-norm diversity decay so a single law doesn't crowd out the top hits.
 	if len(out) > limit {
+		perNorm := map[string]int{}
+		for i := range out {
+			cnt := perNorm[out[i].IDBOE]
+			perNorm[out[i].IDBOE] = cnt + 1
+			if cnt >= 2 {
+				out[i].Score -= float64(cnt-1) * 0.45
+			}
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i].Score > out[j].Score })
 		out = out[:limit]
 	}
 	return out
@@ -652,6 +742,98 @@ func buildFTSQueryWithPhrases(words, phrases []string) string {
 		}
 	}
 	return strings.Join(parts, " AND ")
+}
+
+// buildFTSSynonymQuery builds an FTS5 expression where each word with known legal synonyms
+// expands into an OR group instead of AND-ing all synonyms together.
+func buildFTSSynonymQuery(words, phrases []string) string {
+	var parts []string
+	for _, p := range phrases {
+		parts = append(parts, `"`+strings.ReplaceAll(p, `"`, "")+`"`)
+	}
+	expanded := false
+	for _, w := range words {
+		if syns, ok := searchSynonyms[w]; ok && len(syns) > 1 {
+			var grp []string
+			seen := map[string]bool{}
+			for _, s := range syns {
+				if !seen[s] && len(s) >= 2 {
+					seen[s] = true
+					if len(s) >= 3 {
+						grp = append(grp, s+"*")
+					} else {
+						grp = append(grp, s)
+					}
+				}
+			}
+			if len(grp) > 1 {
+				expanded = true
+				parts = append(parts, "("+strings.Join(grp, " OR ")+")")
+				continue
+			}
+		}
+		if len(w) >= 3 {
+			parts = append(parts, w+"*")
+		} else if len(w) >= 2 {
+			parts = append(parts, w)
+		}
+	}
+	if !expanded {
+		return ""
+	}
+	return strings.Join(parts, " AND ")
+}
+
+// buildFTSRelaxedORQuery joins query terms with OR as a fallback when strict AND returns zero results.
+func buildFTSRelaxedORQuery(words []string) string {
+	var parts []string
+	for _, w := range words {
+		if len(w) >= 3 {
+			parts = append(parts, w+"*")
+		} else if len(w) >= 2 {
+			parts = append(parts, w)
+		}
+	}
+	if len(parts) < 2 {
+		return ""
+	}
+	return strings.Join(parts, " OR ")
+}
+
+// fuseArticlesRRF merges ranked article lists using Reciprocal Rank Fusion (1 / (60 + rank)),
+// giving slightly more weight to the primary strict list.
+func fuseArticlesRRF(primary, secondary []ArticleHit, limit int) []ArticleHit {
+	const k = 60.0
+	type entry struct {
+		hit   ArticleHit
+		score float64
+	}
+	byKey := make(map[string]*entry, len(primary)+len(secondary))
+	addList := func(list []ArticleHit, weight float64) {
+		for idx, h := range list {
+			key := h.IDBOE + "|" + h.ArtSlug
+			contrib := weight / (k + float64(idx+1))
+			if e, ok := byKey[key]; ok {
+				e.score += contrib
+			} else {
+				byKey[key] = &entry{hit: h, score: contrib}
+			}
+		}
+	}
+	addList(primary, 1.25)
+	addList(secondary, 1.0)
+
+	out := make([]ArticleHit, 0, len(byKey))
+	for _, e := range byKey {
+		h := e.hit
+		h.Score = e.score
+		out = append(out, h)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Score > out[j].Score })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out
 }
 
 func normPlain(s string) string {

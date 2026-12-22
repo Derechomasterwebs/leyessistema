@@ -9,7 +9,7 @@
 <section class="norma-header">
   <h1 class="norma-title">Resultados para «{{.SearchQuery}}»</h1>
   <p style="margin:0;color:var(--text-muted);font-size:0.9rem;">
-    Búsqueda inteligente (SQLite FTS5) · {{len .Result.Normas}} normas · {{len .Result.Articulos}} artículos{{if and (eq .AmbitoFilter "autonomico") .CCAAFilter}} · Ámbito: <strong>Estatal + {{.CCAAFilter}}</strong>{{end}}
+    Resultados · {{len .Result.Normas}} normas · {{len .Result.Articulos}} artículos{{if and (eq .AmbitoFilter "autonomico") .CCAAFilter}} · Ámbito: <strong>Estatal + {{.CCAAFilter}}</strong>{{end}}
   </p>
   <p style="margin:8px 0 0;color:var(--text-muted);font-size:0.78rem;">
     Prueba: <a href="/buscar?q=art+1902+cc" class="search-tip-chip">art 1902 cc</a>

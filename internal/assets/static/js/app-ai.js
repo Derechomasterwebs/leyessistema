@@ -47,7 +47,25 @@
     pdfReady: false,
   };
 
-  if (state.chats.length > 0) state.activeChatId = state.chats[0].id;
+  const IDLE_NEW_CHAT_MS = 30 * 60 * 1000;
+
+  function selectInitialChat() {
+    if (state.chats.length === 0) {
+      state.activeChatId = null;
+      return;
+    }
+    const latest = state.chats[0];
+    const lastTs = Number(latest.updatedAt || latest.createdAt || 0);
+    const hasMessages = Array.isArray(latest.messages) && latest.messages.length > 0;
+    if (hasMessages && lastTs > 0 && Date.now() - lastTs > IDLE_NEW_CHAT_MS) {
+      const empty = state.chats.find((c) => !Array.isArray(c.messages) || c.messages.length === 0);
+      state.activeChatId = empty ? empty.id : null;
+      return;
+    }
+    state.activeChatId = latest.id;
+  }
+
+  selectInitialChat();
 
   /* ---------- Utilities ---------- */
   function esc(str) {
@@ -486,11 +504,12 @@
   const fab = document.createElement("button");
   fab.id = "btn-ai-fab";
   fab.type = "button";
-  fab.setAttribute("aria-label", "Abrir asistente jurídico IA");
-  fab.innerHTML = `<span>✨</span><span>Asistente IA</span>`;
+  fab.setAttribute("aria-label", "Abrir Leia, tu asistente jurídica");
+  fab.innerHTML = `<span>✨</span><span>Leia</span>`;
 
   const AI_SVG = {
     scale: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18M5 7h14M5 7l-2.5 6h5L5 7zm14 0l-2.5 6h5L19 7zM8 21h8"/></svg>`,
+    plus: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>`,
     history: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></svg>`,
     settings: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
     expand: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>`,
@@ -501,10 +520,11 @@
 
   const panel = document.createElement("aside");
   panel.id = "ai-panel";
-  panel.setAttribute("aria-label", "Asistente jurídico IA");
+  panel.setAttribute("aria-label", "Leia — Asistente jurídico");
   panel.innerHTML = `
     <div class="ai-header">
-      <div class="ai-title"><span class="ai-title-icon">${AI_SVG.scale}</span><span>Asistente IA</span><span class="ai-badge" id="ai-status-badge">BOE</span></div>
+      <div class="ai-title"><span class="ai-title-icon">${AI_SVG.scale}</span><span>Leia</span><span class="ai-badge" id="ai-status-badge">IA</span></div>
+      <button type="button" class="ai-icon-btn" id="ai-btn-new-chat-top" title="Nueva conversación" aria-label="Nueva conversación">${AI_SVG.plus}</button>
       <button type="button" class="ai-icon-btn" id="ai-btn-history" title="Historial (30 días, prorrogables en los últimos 10)" aria-label="Historial">${AI_SVG.history}</button>
       <button type="button" class="ai-icon-btn" id="ai-btn-settings" title="Configuración API / Privacidad" aria-label="Configuración">${AI_SVG.settings}</button>
       <button type="button" class="ai-icon-btn ai-dock-btn" id="ai-btn-dock" title="Acoplar panel lateral en escritorio" aria-label="Acoplar">${AI_SVG.dock}</button>
@@ -539,7 +559,7 @@
           <div class="ai-att-bar" id="ai-att-bar" style="display:none;"></div>
           <div class="ai-input-row">
             <input type="file" id="ai-file-input" multiple accept="image/*,.pdf,.txt,.md,.csv,.json,.xml,.html,.log" hidden>
-            <button type="button" class="ai-attach-btn" id="ai-btn-attach" title="Adjuntar PDF, imagen o texto (se compacta automáticamente)" aria-label="Adjuntar archivo">${AI_SVG.clip}</button>
+            <button type="button" class="ai-attach-btn" id="ai-btn-attach" title="Adjuntar PDF, imagen o texto" aria-label="Adjuntar archivo">${AI_SVG.clip}</button>
             <textarea id="ai-input" rows="1" placeholder="Pregunta o cita un art. (ej. 138 cp)…"></textarea>
             <button type="button" class="ai-send-btn" id="ai-btn-send">Enviar</button>
           </div>
@@ -748,7 +768,7 @@
         quota.textContent = "";
       }
     } else {
-      badge.textContent = "BYOK Local";
+      badge.textContent = "Mi clave";
       quota.textContent = state.byokConfig.model || "sin modelo";
     }
   }
@@ -850,7 +870,7 @@
         e.stopPropagation();
         const c = state.chats.find((x) => x.id === btn.dataset.exp);
         if (!c) return;
-        const md = c.messages.map((m) => `### ${m.role === "user" ? "Usuario" : "Asistente IA"}\n\n${m.content}`).join("\n\n---\n\n");
+        const md = c.messages.map((m) => `### ${m.role === "user" ? "Usuario" : "Leia"}\n\n${m.content}`).join("\n\n---\n\n");
         const blob = new Blob([`# ${c.title}\n\n${md}\n`], { type: "text/markdown;charset=utf-8" });
         const a = document.createElement("a");
         a.href = URL.createObjectURL(blob);
@@ -1142,7 +1162,7 @@
     const cfg = state.byokConfig;
     ov.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;">
-        <strong>⚙️ Ajustes del Asistente IA</strong>
+        <strong>⚙️ Ajustes de Leia</strong>
         <button type="button" class="ai-icon-btn" id="ai-set-close">✕</button>
       </div>
       ${state.me.user ? `
@@ -1154,8 +1174,8 @@
         </div>
       </div>` : ""}
       <div class="ai-auth-box">
-        <strong>🔑 Tu propia API (BYOK · sin registro)</strong>
-        <p style="margin:0;color:var(--text-muted);font-size:0.76rem;">Tu clave <strong>nunca se envía a este servidor</strong>. Se cifra en local con AES-GCM (contraseña opcional) o se guarda solo durante esta sesión.</p>
+        <strong>🔑 Tu propia clave de IA</strong>
+        <p style="margin:0;color:var(--text-muted);font-size:0.76rem;">Tu clave <strong>nunca se envía a nuestros servidores</strong>. Se guarda cifrada en este navegador (contraseña opcional) o solo durante esta sesión.</p>
         <label>Proveedor
           <select id="ai-byok-provider">
             ${Object.entries(PRESETS).map(([k, v]) => `<option value="${k}" ${cfg.provider === k ? "selected" : ""}>${esc(v.label)}</option>`).join("")}
@@ -1174,7 +1194,7 @@
         <label>Tu API Key (vacío = mantener)
           <input type="password" id="ai-byok-key" placeholder="${cfg.encryptedKey ? "Clave cifrada guardada" : "Pega tu clave (gsk_..., AIzaSy..., sk-...)"}" autocomplete="off">
         </label>
-        <label>Contraseña local para cifrar/desbloquear (AES-GCM)
+        <label>Contraseña local para cifrar/desbloquear
           <input type="password" id="ai-byok-pass" placeholder="Opcional si eliges 'solo esta sesión'" autocomplete="off">
         </label>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -1484,9 +1504,9 @@
     const attTxt = attachments.filter((a) => a.text).map((a) => `<adjunto nombre="${a.name}">\n${a.text.slice(0, 11000)}\n</adjunto>`).join("\n\n");
     const imgs = attachments.filter((a) => a.kind === "image" && a.dataUrl).map((a) => ({ type: "image_url", image_url: { url: a.dataUrl } }));
 
-    let sys = "Eres un asistente jurídico español conectado a esta web de legislación consolidada del BOE. Fundamenta tus respuestas en los textos recuperados, señala artículos DEROGADOS o sin snapshot histórico, y cita con enlaces relativos (/l/BOE-A-.../bloque#art=num). No inventes artículos ni jurisprudencia.";
-    if (activeSummary) sys += `\n\nMEMORIA RESUMIDA:\n${activeSummary}`;
-    const userStr = `${ctxText}${attTxt ? attTxt + "\n\n" : ""}CONSULTA:\n${text}`;
+    const sys = "Eres Leia, la asistente jurídica de esta web de legislación consolidada del BOE (Derecho español). Fundamenta tus respuestas en los textos recuperados, señala artículos DEROGADOS o sin snapshot histórico, y cita con enlaces relativos (/l/BOE-A-.../bloque#art=num). No inventes artículos ni jurisprudencia.";
+    const sumTxt = activeSummary ? `MEMORIA RESUMIDA:\n${activeSummary}\n\n` : "";
+    const userStr = `${sumTxt}${ctxText}${attTxt ? attTxt + "\n\n" : ""}CONSULTA:\n${text}`;
     const messages = [
       { role: "system", content: sys },
       ...activeHistory.map((m) => ({ role: m.role, content: String(m.content || "").slice(0, 2000) })),
@@ -1689,6 +1709,18 @@
   function openPanel() {
     state.pageContext = detectPageContext();
     state.contextEnabled = true;
+    const inp = $("ai-input");
+    const hasDraft = Boolean((inp && inp.value.trim()) || state.attachments.length > 0);
+    if (!state.generating && state.editingIdx < 0 && !hasDraft) {
+      const cur = state.chats.find((c) => c.id === state.activeChatId);
+      const lastTs = cur ? Number(cur.updatedAt || cur.createdAt || 0) : 0;
+      const hasMessages = Boolean(cur && Array.isArray(cur.messages) && cur.messages.length > 0);
+      if (hasMessages && lastTs > 0 && Date.now() - lastTs > IDLE_NEW_CHAT_MS) {
+        const empty = state.chats.find((c) => !Array.isArray(c.messages) || c.messages.length === 0);
+        state.activeChatId = empty ? empty.id : null;
+        renderMessages();
+      }
+    }
     state.open = true;
     panel.classList.add("open");
     applyDockedState();
@@ -1725,7 +1757,7 @@
     $("ai-settings").classList.toggle("open", state.settingsOpen);
     if (state.settingsOpen) renderSettings();
   };
-  $("ai-btn-new-chat").onclick = () => {
+  function startNewChat() {
     state.activeChatId = null;
     state.editingIdx = -1;
     getActiveChat(true);
@@ -1733,7 +1765,12 @@
     $("ai-history").classList.remove("open");
     renderHistory();
     renderMessages();
-  };
+    const inp = $("ai-input");
+    if (inp) inp.focus();
+  }
+  $("ai-btn-new-chat").onclick = startNewChat;
+  const newChatTopBtn = $("ai-btn-new-chat-top");
+  if (newChatTopBtn) newChatTopBtn.onclick = startNewChat;
   $("ai-history-search").oninput = renderHistory;
   $("ai-profile-select").onchange = (e) => { state.aiMode = e.target.value; };
   panel.querySelectorAll(".ai-mode-tab").forEach((b) => {

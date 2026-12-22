@@ -104,17 +104,22 @@
     <main id="reader">
       {{block "content" .}}{{end}}
       <footer id="lex-footer-controls" style="margin-top:36px;padding-top:14px;border-top:1px solid var(--border);font-size:0.76rem;color:var(--text-muted);display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;align-items:center;">
-        <span>Fuente: BOE Datos Abiertos.</span>
+        <span>Legislación española consolidada.</span>
         <span style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
           <button type="button" id="btn-export-profile" class="art-btn">Exportar perfil</button>
           <button type="button" id="btn-import-profile" class="art-btn">Importar perfil</button>
           <input type="file" id="input-import-profile" accept="application/json" hidden>
           <button type="button" id="btn-mini-tour" class="art-btn">? Mini tour</button>
-          <a href="/openapi.json" target="_blank" rel="noopener noreferrer" style="color:inherit;">OpenAPI 3.1</a> ·
-          <a href="/llms.txt" target="_blank" rel="noopener noreferrer" style="color:inherit;">llms.txt</a> ·
           <a href="/privacidad" style="color:inherit;">Privacidad</a> ·
-          <a href="/privacidad#aviso-legal" style="color:inherit;">Aviso legal</a> ·
-          <a href="/admin" style="color:inherit;">Admin</a>
+          <a href="/privacidad#aviso-legal" style="color:inherit;">Aviso legal</a>
+          <details style="display:inline-block;margin-left:4px;opacity:0.45;font-size:0.7rem;">
+            <summary style="cursor:pointer;list-style:none;user-select:none;" title="Más">···</summary>
+            <span style="display:inline-flex;gap:6px;margin-left:6px;align-items:center;">
+              <a href="/openapi.json" target="_blank" rel="noopener noreferrer" style="color:inherit;">OpenAPI 3.1</a> ·
+              <a href="/llms.txt" target="_blank" rel="noopener noreferrer" style="color:inherit;">llms.txt</a> ·
+              <a href="/admin" style="color:inherit;">Admin</a>
+            </span>
+          </details>
         </span>
       </footer>
     </main>

@@ -20,13 +20,58 @@
       return [];
     }
   }
+  let searchHistorySyncAttempted = false;
+
   function saveSearchHistory(term) {
     const clean = (term || "").trim();
     if (clean.length < 3) return;
     const prev = getSearchHistory().filter((x) => x.toLowerCase() !== clean.toLowerCase());
     prev.unshift(clean);
     localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(prev.slice(0, MAX_HISTORY)));
+    // Sync to account if signed in (silently ignored when 401/offline).
+    fetch("/api/v1/user/search-history", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({ query: clean }),
+    }).catch(() => {});
   }
+
+  function renderRecentSearchesSlot() {
+    const recentSlot = document.getElementById("recent-searches-slot");
+    if (!recentSlot) return;
+    const hist = getSearchHistory();
+    if (hist.length === 0) return;
+    recentSlot.innerHTML = `<span style="font-size:0.78rem;color:var(--text-muted);">Búsquedas recientes:</span> ` +
+      hist.slice(0, 6).map((t) => `<a href="/buscar?q=${encodeURIComponent(t)}" class="btn btn-sm" style="padding:2px 8px;font-size:0.78rem;">${escapeHtml(t)}</a>`).join(" ");
+  }
+
+  function hydrateSearchHistoryFromAccount() {
+    if (searchHistorySyncAttempted) return;
+    searchHistorySyncAttempted = true;
+    fetch("/api/v1/user/search-history", { credentials: "same-origin" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!data || !Array.isArray(data.items) || data.items.length === 0) return;
+        const remoteTerms = data.items.map((it) => (it && typeof it.query === "string" ? it.query.trim() : "")).filter((q) => q.length >= 3);
+        if (remoteTerms.length === 0) return;
+        const merged = [];
+        const seen = new Set();
+        for (const q of [...remoteTerms, ...getSearchHistory()]) {
+          const k = q.toLowerCase();
+          if (!seen.has(k)) {
+            seen.add(k);
+            merged.push(q);
+          }
+          if (merged.length >= MAX_HISTORY) break;
+        }
+        localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(merged));
+        renderRecentSearchesSlot();
+      })
+      .catch(() => {});
+  }
+
+  hydrateSearchHistoryFromAccount();
 
   function getCaseDate() {
     const input = document.getElementById("case-date-input");

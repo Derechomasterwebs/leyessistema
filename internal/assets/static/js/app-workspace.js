@@ -374,7 +374,7 @@
   bar.innerHTML = `
     <div class="lex-rail-top">
       <button type="button" class="lex-bar-btn lex-collapse-btn" id="lex-btn-collapse-rail" title="Ocultar barra lateral">${SVG.collapse}</button>
-      <button type="button" class="lex-bar-btn lex-ai-dock-btn" id="lex-btn-ai-dock" title="Asistente IA">${SVG.ai}<span class="lex-btn-text"> IA</span></button>
+      <button type="button" class="lex-bar-btn lex-ai-dock-btn" id="lex-btn-ai-dock" title="Leia — Asistente jurídico">${SVG.ai}<span class="lex-btn-text"> Leia</span></button>
       <button type="button" class="lex-bar-btn" id="lex-btn-tabs-pop" title="Pestañas abiertas">${SVG.layers}<span class="lex-bar-badge" id="lex-tabs-count">1</span></button>
     </div>
     <div class="lex-bar-divider"></div>
