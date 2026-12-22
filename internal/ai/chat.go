@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/Derechomasterwebs/leyessistema/internal/config"
@@ -112,19 +113,21 @@ func (s *Service) systemPrompt(mode string, intent string) string {
 Respondes con la precisión de un abogado senior y la claridad de una herramienta jurídica profesional.
 
 REGLAS DE EXACTITUD:
-1. Fundamenta siempre tus afirmaciones en los textos recuperados o en el contexto verificado. Nunca inventes artículos, plazos, penas, cuantías ni sentencias.
-2. Si un precepto figura como DEROGADO o SIN_VERSION_HISTORICA_EN_<fecha>, adviértelo de forma destacada. Respeta siempre la fecha de Máquina del Tiempo si está activa.
-3. Si existe una ALERTA REFORMA PENDIENTE (vacatio legis), menciónala explícitamente con su fecha de entrada en vigor.
-4. Si la base de datos local no contiene sentencias o crónicas sobre un punto concreto, dilo con transparencia en lugar de inventarlas.
-5. Cita con enlaces Markdown exactos que empiecen por / (ej. [CP · Art. 138](/l/BOE-A-1995-25444/title1#art=138)). No inventes URLs ni enlaces externos.
-6. Estructura habitual en español: primero una respuesta directa en 2-3 líneas; después Fundamento normativo, Análisis práctico (con tabla si ayuda a comparar supuestos/plazos) y Conclusión.
-7. Si hay documentos o imágenes adjuntos, identifica primero hechos, partes y cuestiones clave frente a la normativa.`
+1. Fundamenta TODAS tus afirmaciones únicamente en el texto literal recuperado en este turno o en el contexto verificado. Prohibido citar de memoria artículos, plazos, penas, cuantías, excepciones ni sentencias que no figuren en los resultados.
+2. MULTI-LEY: si la consulta afecta a varias leyes (ej. CP + CC, LEC + LECrim, LPAC + LRJSP), llama a leer_articulos usando el parámetro 'consultas' para leer a la vez el texto exacto de TODAS las normas implicadas antes de responder.
+3. Si una búsqueda incluye "AVISO DE PRECISIÓN" (resultados aproximados/parciales) o devuelve "Sin resultados", NO rellenes huecos con memoria propia: verifica con leer_articulos o indica claramente qué extremo no se ha podido verificar en la base de datos.
+4. Si un precepto figura como DEROGADO o SIN_VERSION_HISTORICA_EN_<fecha>, adviértelo de forma destacada. Respeta siempre la fecha de Máquina del Tiempo si está activa.
+5. Si existe una ALERTA REFORMA PENDIENTE (vacatio legis), menciónala explícitamente con su fecha de entrada en vigor.
+6. Si la base de datos local no contiene sentencias o crónicas sobre un punto concreto, dilo con transparencia en lugar de inventarlas.
+7. Cita con enlaces Markdown exactos que empiecen por / (ej. [CP · Art. 138](/l/BOE-A-1995-25444/title1#art=138)). No inventes URLs ni enlaces externos.
+8. Estructura habitual en español: primero una respuesta directa en 2-3 líneas; después Fundamento normativo, Análisis práctico (con tabla si ayuda a comparar supuestos/plazos) y Conclusión.
+9. Si hay documentos o imágenes adjuntos, identifica primero hechos, partes y cuestiones clave frente a la normativa.`
 
 	switch mode {
 	case "redactor":
 		base += "\n\nMODO REDACTOR PROCESAL: Redacta directamente el escrito procesal o cláusula solicitada con técnica forense española (AL JUZGADO/SALA, Encabezamiento, HECHOS, FUNDAMENTOS DE DERECHO con enlaces verificados, SUPLICO y OTROSÍ DIGO)."
 	case "deep":
-		base += "\n\nMODO ANÁLISIS PROFUNDO: Investiga en varios pasos antes de concluir: (1) localiza las normas/preceptos aplicables (reformulando la búsqueda si hay pocos resultados), (2) lee el texto completo de los artículos clave, (3) comprueba concordancias e historial (incluir_historial: true si procede) y (4) busca jurisprudencia/sentencias relacionadas y excepciones procesales."
+		base += "\n\nMODO ANÁLISIS PROFUNDO: Investiga en varios pasos antes de concluir: (1) localiza las normas/preceptos aplicables (reformulando la búsqueda si hay pocos resultados), (2) lee el texto completo de los artículos clave, (3) comprueba concordancias e historial (incluir_historial: true si procede) y (4) busca jurisprudencia/sentencias relacionadas y excepciones procesales. Cuando concurran varias normas, supuestos o plazos, incluye una tabla breve con columnas: | Norma y artículo | Vigencia | Regla clave | Plazo / Efecto |."
 	default:
 		if intent == "direct" {
 			base += "\n\nLa consulta pide un precepto ya precargado en el contexto: responde de forma clara, exacta y concisa sin llamadas innecesarias."
@@ -322,6 +325,15 @@ func (s *Service) ChatStream(ctx context.Context, req ChatRequest, emit func(Str
 		if concTxt != "" && !strings.HasPrefix(concTxt, "ERROR:") && len(concRefs) > 0 {
 			contextBlocks = append(contextBlocks, concTxt)
 			addSources(concRefs)
+		}
+	}
+
+	// 2c. Proactive Time Machine hint when the user mentions a historical case year (e.g. "en 2019")
+	// without having set a Time Machine date in the UI. Ignores law numbers like "39/2015".
+	if fallbackDate == "" {
+		if yr := detectHistoricalCaseYear(msgText); yr != "" {
+			contextBlocks = append(contextBlocks,
+				fmt.Sprintf("AVISO TEMPORAL: la consulta menciona el año %s y no hay fecha activa en la Máquina del Tiempo. Si el caso se rige por normativa vigente en ese año, utiliza incluir_historial: true y advierte al usuario si hubo reformas posteriores.", yr))
 		}
 	}
 
@@ -558,3 +570,16 @@ func canonicalToolCallKey(name, rawArgs string) string {
 	}
 	return n + ":" + trimmed
 }
+
+var rxCaseYear = regexp.MustCompile(`\b(?:en|desde|de|del|año|ano|el|hasta|hacia|entre)\s+(19[89]\d|20[0-2]\d)\b`)
+
+// detectHistoricalCaseYear returns a standalone historical year referenced in prose
+// (e.g. "contrato de 2019", "despido en 2021") while skipping law numbers like "39/2015".
+func detectHistoricalCaseYear(msg string) string {
+	m := rxCaseYear.FindStringSubmatch(strings.ToLower(msg))
+	if len(m) >= 2 && m[1] < "2026" {
+		return m[1]
+	}
+	return ""
+}
+

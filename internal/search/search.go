@@ -74,14 +74,15 @@ type Correction struct {
 
 // GlobalResult bundles direct citation jump, norms, articles, Supreme Court notes and sentencias.
 type GlobalResult struct {
-	Query       string         `json:"query"`
-	Terms       []string       `json:"terms"`
-	Corrections []Correction   `json:"corrections"`
-	DirectHit   *ArticleHit    `json:"directHit,omitempty"`
-	Normas      []NormHit      `json:"normas"`
-	Articulos   []ArticleHit   `json:"articulos"`
-	Juris       []JurisHit     `json:"jurisprudencia"`
-	Sentencias  []SentenciaHit `json:"sentencias"`
+	Query        string         `json:"query"`
+	Terms        []string       `json:"terms"`
+	MatchQuality string         `json:"matchQuality,omitempty"` // exact | synonym | relaxed | fuzzy
+	Corrections  []Correction   `json:"corrections"`
+	DirectHit    *ArticleHit    `json:"directHit,omitempty"`
+	Normas       []NormHit      `json:"normas"`
+	Articulos    []ArticleHit   `json:"articulos"`
+	Juris        []JurisHit     `json:"jurisprudencia"`
+	Sentencias   []SentenciaHit `json:"sentencias"`
 }
 
 // Service performs fast server-side SQLite FTS5 searches with accent
@@ -183,6 +184,9 @@ func (s *Service) Global(ctx context.Context, rawQ, ambitoFilter, caseDate strin
 	if ftsExpr != "" {
 		strictHits := s.searchArticlesFTS(ctx, ftsExpr, rawWords, ambitoFilter, caseDate, limit)
 		res.Articulos = strictHits
+		if len(strictHits) > 0 {
+			res.MatchQuality = "exact"
+		}
 
 		// 2b. Synonym OR-group expansion fused via RRF when strict results are sparse.
 		if len(res.Articulos) < 6 && len(rawWords) > 0 {
@@ -190,6 +194,9 @@ func (s *Service) Global(ctx context.Context, rawQ, ambitoFilter, caseDate strin
 				synHits := s.searchArticlesFTS(ctx, synExpr, rawWords, ambitoFilter, caseDate, limit)
 				if len(synHits) > 0 {
 					res.Articulos = fuseArticlesRRF(strictHits, synHits, limit)
+					if len(strictHits) == 0 {
+						res.MatchQuality = "synonym"
+					}
 				}
 			}
 		}
@@ -197,7 +204,11 @@ func (s *Service) Global(ctx context.Context, rawQ, ambitoFilter, caseDate strin
 		// 2c. Relaxed OR fallback for multi-word natural-language queries with zero hits.
 		if len(res.Articulos) == 0 && len(phrases) == 0 && len(rawWords) >= 2 {
 			if orExpr := buildFTSRelaxedORQuery(rawWords); orExpr != "" {
-				res.Articulos = s.searchArticlesFTS(ctx, orExpr, rawWords, ambitoFilter, caseDate, limit)
+				orHits := s.searchArticlesFTS(ctx, orExpr, rawWords, ambitoFilter, caseDate, limit)
+				if len(orHits) > 0 {
+					res.Articulos = orHits
+					res.MatchQuality = "relaxed"
+				}
 			}
 		}
 
@@ -208,7 +219,11 @@ func (s *Service) Global(ctx context.Context, rawQ, ambitoFilter, caseDate strin
 				res.Corrections = corrs
 				res.Terms = correctedWords
 				if corrExpr := buildFTSQuery(correctedWords); corrExpr != "" {
-					res.Articulos = s.searchArticlesFTS(ctx, corrExpr, correctedWords, ambitoFilter, caseDate, limit)
+					fuzzHits := s.searchArticlesFTS(ctx, corrExpr, correctedWords, ambitoFilter, caseDate, limit)
+					if len(fuzzHits) > 0 {
+						res.Articulos = fuzzHits
+						res.MatchQuality = "fuzzy"
+					}
 				}
 			}
 		}

@@ -1057,6 +1057,10 @@
           const parts = [];
           if (vCount > 0) parts.push(`${vCount} ${vCount === 1 ? "cita verificada" : "citas verificadas"}`);
           if (uCount > 0) parts.push(`${uCount} sin verificar`);
+          if (Array.isArray(m.sources) && m.sources.length > 0) {
+            const laws = new Set(m.sources.map((s) => (s.url || "").split("/")[2]).filter(Boolean));
+            if (laws.size > 0) parts.push(`${laws.size} ${laws.size === 1 ? "norma" : "normas"}`);
+          }
           if (stepCount > 0) parts.push(`${stepCount} ${stepCount === 1 ? "paso" : "pasos"}`);
           const icon = uCount > 0 ? "⚠" : "✓";
           const items = (m.traces || []).map((t) => `<li>${esc(t)}</li>`).join("");

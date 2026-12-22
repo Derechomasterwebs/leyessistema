@@ -182,8 +182,19 @@ func detectIntent(msg string, preloadedCount int, hasFocusedArt bool, mode strin
 		strings.Contains(lower, "compar") || strings.Contains(lower, "diferencia") {
 		return "deep"
 	}
+	// Never disable tools when the question may involve multiple laws or legal relations.
+	isMultiLawOrRelational := len(rxCitas.FindAllString(msg, 3)) > 1 ||
+		strings.Contains(lower, "relación") || strings.Contains(lower, "relacion") ||
+		strings.Contains(lower, "frente a") || strings.Contains(lower, "junto con") ||
+		strings.Contains(lower, "además") || strings.Contains(lower, "ademas") ||
+		strings.Contains(lower, "compatib") || strings.Contains(lower, "concurso") ||
+		strings.Contains(lower, "combinad") || strings.Contains(lower, " y la ") ||
+		strings.Contains(lower, " y el ") || strings.Contains(lower, " y en ")
+	if isMultiLawOrRelational {
+		return "general"
+	}
 	// Short direct article lookup where we already fetched the authoritative article text.
-	if preloadedCount > 0 && len([]rune(lower)) <= 160 && rxLawCiteInline.MatchString(lower) {
+	if preloadedCount > 0 && len([]rune(lower)) <= 120 && rxLawCiteInline.MatchString(lower) {
 		return "direct"
 	}
 	if hasFocusedArt && len([]rune(lower)) <= 140 &&
@@ -232,8 +243,8 @@ func VerifyCitations(ctx context.Context, database *db.DB, reply string, sources
 		exists := verifyLinkInDB(ctx, database, rawURL)
 		checkCache[normURL] = exists
 		if exists {
-			verified++
-			return full
+			unverified++
+			return full + " *(no consultado en este turno)*"
 		}
 		unverified++
 		return label + " *(cita no verificada)*"

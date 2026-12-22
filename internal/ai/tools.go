@@ -114,16 +114,27 @@ func (t *Tools) Definitions() []ToolDef {
 			Type: "function",
 			Function: map[string]any{
 				"name":        "leer_articulos",
-				"description": "Lee en paralelo el texto completo exacto (vigente o histórico en una fecha dada) de uno o varios artículos de una norma española por ID BOE o sigla/nombre.",
+				"description": "Lee el texto completo exacto (vigente o histórico en una fecha dada) de uno o varios artículos. Permite leer UNA norma (ley + articulos) o VARIAS normas a la vez (consultas).",
 				"parameters": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"ley":               map[string]any{"type": "string", "description": "ID BOE (BOE-A-1995-25444), sigla (CP, CC, LEC, CE...) o nombre de la norma."},
-						"articulos":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Lista de números de artículo (ej. ['138', '142', '142 bis'])."},
+						"ley":       map[string]any{"type": "string", "description": "ID BOE (BOE-A-1995-25444), sigla (CP, CC, LEC, CE...) o nombre de la norma."},
+						"articulos": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Lista de números de artículo (ej. ['138', '142', '142 bis'])."},
+						"consultas": map[string]any{
+							"type":        "array",
+							"description": "Opcional para leer varias leyes a la vez (máx. 4 normas): [{'ley':'CP','articulos':['138']},{'ley':'CC','articulos':['1902']}].",
+							"items": map[string]any{
+								"type": "object",
+								"properties": map[string]any{
+									"ley":       map[string]any{"type": "string"},
+									"articulos": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+								},
+								"required": []string{"ley", "articulos"},
+							},
+						},
 						"fecha":             map[string]any{"type": "string", "description": "Opcional: fecha YYYY-MM-DD para recuperar la redacción vigente en ese día."},
 						"incluir_historial": map[string]any{"type": "boolean", "description": "True solo si preguntan por redacciones anteriores, reformas o derogaciones."},
 					},
-					"required": []string{"ley", "articulos"},
 				},
 			},
 		},
@@ -279,22 +290,50 @@ func (t *Tools) executeUncached(ctx context.Context, name, rawArgs string, fallb
 		if err != nil {
 			return "ERROR: " + err.Error(), nil
 		}
-		if res.DirectHit == nil && len(res.Articulos) < 2 && len(res.Normas) == 0 {
-			if exp := expandLegalQuery(q); exp != "" {
-				if res2, err2 := t.search.Global(ctx, exp, ambito, fecha, 8); err2 == nil && (len(res2.Articulos) > len(res.Articulos) || len(res2.Normas) > 0) {
-					res = res2
-				}
-			}
-		}
 		return formatGlobalSearchCompact(res, fecha)
 
 	case "leer_articulos":
-		ley := getString("ley")
 		fecha := sanitizeDate(getString("fecha"))
 		if fecha == "" {
 			fecha = sanitizeDate(fallbackDate)
 		}
 		inclHist := getBool("incluir_historial")
+		if rawConsultas, ok := args["consultas"].([]any); ok && len(rawConsultas) > 0 {
+			var parts []string
+			var allRefs []SourceRef
+			for i, item := range rawConsultas {
+				if i >= 4 {
+					break
+				}
+				m, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				leyItem, _ := m["ley"].(string)
+				leyItem = strings.TrimSpace(leyItem)
+				var artsItem []string
+				if rawArts, ok := m["articulos"].([]any); ok {
+					for _, a := range rawArts {
+						if s, ok := a.(string); ok && strings.TrimSpace(s) != "" {
+							artsItem = append(artsItem, strings.TrimSpace(s))
+						}
+					}
+				}
+				if leyItem == "" || len(artsItem) == 0 {
+					continue
+				}
+				txt, refs := t.ReadArticles(ctx, leyItem, artsItem, fecha, inclHist)
+				if txt != "" {
+					parts = append(parts, txt)
+					allRefs = append(allRefs, refs...)
+				}
+			}
+			if len(parts) > 0 {
+				return strings.Join(parts, "\n\n---\n\n"), allRefs
+			}
+			return "ERROR: 'consultas' no contiene peticiones válidas de ley y artículos.", nil
+		}
+		ley := getString("ley")
 		var arts []string
 		if rawList, ok := args["articulos"].([]any); ok {
 			for _, it := range rawList {
@@ -393,6 +432,14 @@ func (t *Tools) executeUncached(ctx context.Context, name, rawArgs string, fallb
 func formatGlobalSearchCompact(res search.GlobalResult, fecha string) (string, []SourceRef) {
 	var sb strings.Builder
 	var refs []SourceRef
+	switch res.MatchQuality {
+	case "relaxed":
+		sb.WriteString("AVISO DE PRECISIÓN: no hubo coincidencia exacta con todos los términos; estos resultados son PARCIALES (solo coinciden algunos términos). NO los cites como regla aplicable sin comprobar el texto completo con leer_articulos.\n\n")
+	case "synonym":
+		sb.WriteString("AVISO DE PRECISIÓN: resultados obtenidos mediante sinónimos jurídicos. Verifica con leer_articulos el texto completo antes de afirmar lo que regula cada precepto.\n\n")
+	case "fuzzy":
+		sb.WriteString("AVISO DE PRECISIÓN: resultados obtenidos mediante corrección ortográfica aproximada. Verifica con leer_articulos.\n\n")
+	}
 	if res.DirectHit != nil {
 		d := res.DirectHit
 		link := fmt.Sprintf("/l/%s/%s#art=%s", d.IDBOE, d.BloqueSlug, d.NumArt)
@@ -825,6 +872,13 @@ func (t *Tools) readArticlesStructured(ctx context.Context, ley string, articulo
 		}
 		fmt.Fprintf(&sb, "%s\n", truncateRunes(strings.TrimSpace(texto), perArtMax))
 
+		// Mini-grafo normativo automático (vLex/Tirant style): hasta 4 concordancias directas al leer 1–3 artículos.
+		if len(articulos) <= 3 {
+			if hint := t.inlineConcordanciasHint(ctx, idBoe, "art-"+num); hint != "" {
+				fmt.Fprintf(&sb, "Concordancias: %s\n", hint)
+			}
+		}
+
 		if incluirHistorial && tieneHist == 1 {
 			rows, hErr := t.db.SQL().QueryContext(ctx,
 				`SELECT vigente_desde, vigente_hasta, nota_mod, markdown
@@ -1150,3 +1204,38 @@ func uniqueStrings(in []string) []string {
 	}
 	return out
 }
+
+// inlineConcordanciasHint returns up to 4 compact cross-references for an article so Leia
+// sees immediate normative links across laws without needing an extra tool round-trip.
+func (t *Tools) inlineConcordanciasHint(ctx context.Context, idBoe, artSlug string) string {
+	if t.db == nil || t.db.SQL() == nil || idBoe == "" || artSlug == "" {
+		return ""
+	}
+	slug := normalizeArtSlug(artSlug)
+	rows, err := t.db.SQL().QueryContext(ctx,
+		`SELECT destino_id_boe, destino_art_slug
+		 FROM remisiones_articulos
+		 WHERE origen_id_boe = ? AND origen_art_slug = ? AND destino_id_boe <> ''
+		 LIMIT 4`, idBoe, slug)
+	if err != nil {
+		return ""
+	}
+	defer rows.Close()
+	var refs []string
+	seen := map[string]bool{}
+	for rows.Next() {
+		var dBOE, dArt string
+		if rows.Scan(&dBOE, &dArt) == nil && dBOE != "" {
+			label := dBOE
+			if dArt != "" {
+				label += " · " + strings.TrimPrefix(dArt, "art-")
+			}
+			if !seen[label] {
+				seen[label] = true
+				refs = append(refs, label)
+			}
+		}
+	}
+	return strings.Join(refs, "; ")
+}
+
