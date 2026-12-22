@@ -108,7 +108,7 @@ func (s *Service) PreloadForQuery(ctx context.Context, pc *PageContext, question
 }
 
 func (s *Service) systemPrompt(mode string, intent string) string {
-	base := `Eres el asistente jurídico de esta plataforma de Legislación Consolidada del BOE (Derecho español).
+	base := `Eres Leia, la asistente jurídica de esta plataforma de Legislación Consolidada del BOE (Derecho español).
 Respondes con la precisión de un abogado senior y la claridad de una herramienta jurídica profesional.
 
 REGLAS DE EXACTITUD:
@@ -124,7 +124,7 @@ REGLAS DE EXACTITUD:
 	case "redactor":
 		base += "\n\nMODO REDACTOR PROCESAL: Redacta directamente el escrito procesal o cláusula solicitada con técnica forense española (AL JUZGADO/SALA, Encabezamiento, HECHOS, FUNDAMENTOS DE DERECHO con enlaces verificados, SUPLICO y OTROSÍ DIGO)."
 	case "deep":
-		base += "\n\nMODO ANÁLISIS PROFUNDO: Antes de concluir, verifica concordancias, reformas históricas (incluir_historial: true si procede), jurisprudencia/sentencias relacionadas y excepciones procesales."
+		base += "\n\nMODO ANÁLISIS PROFUNDO: Investiga en varios pasos antes de concluir: (1) localiza las normas/preceptos aplicables (reformulando la búsqueda si hay pocos resultados), (2) lee el texto completo de los artículos clave, (3) comprueba concordancias e historial (incluir_historial: true si procede) y (4) busca jurisprudencia/sentencias relacionadas y excepciones procesales."
 	default:
 		if intent == "direct" {
 			base += "\n\nLa consulta pide un precepto ya precargado en el contexto: responde de forma clara, exacta y concisa sin llamadas innecesarias."
@@ -357,11 +357,8 @@ func (s *Service) ChatStream(ctx context.Context, req ChatRequest, emit func(Str
 		}
 	}
 
-	// 4. Construct messages array (system + optional summary + trimmed recent history + current turn).
+	// 4. Construct messages array with a 100% static system prefix (safe automatic prefix caching, zero user data in system).
 	sysText := s.systemPrompt(mode, intent)
-	if activeSummary != "" {
-		sysText += "\n\nMEMORIA RESUMIDA:\n" + activeSummary
-	}
 	messages := []Message{{Role: "system", Content: sysText}}
 	for idx, h := range history {
 		role := strings.ToLower(strings.TrimSpace(h.Role))
@@ -380,6 +377,11 @@ func (s *Service) ChatStream(ctx context.Context, req ChatRequest, emit func(Str
 	}
 
 	var userText strings.Builder
+	if activeSummary != "" {
+		userText.WriteString("MEMORIA RESUMIDA:\n")
+		userText.WriteString(activeSummary)
+		userText.WriteString("\n\n")
+	}
 	if len(contextBlocks) > 0 {
 		userText.WriteString("CONTEXTO VERIFICADO DEL SISTEMA:\n")
 		userText.WriteString(strings.Join(contextBlocks, "\n\n"))
@@ -411,7 +413,16 @@ func (s *Service) ChatStream(ctx context.Context, req ChatRequest, emit func(Str
 	}
 
 	// 5. Agentic tool-calling loop (1 single call when intent == "direct").
-	const maxSteps = 4
+	// Base step budget is conservative; extends up to hardCap only if the model is still issuing new non-duplicate calls.
+	baseSteps, hardCap := 4, 5
+	switch mode {
+	case "deep":
+		baseSteps, hardCap = 6, 8
+	case "redactor":
+		baseSteps, hardCap = 5, 6
+	}
+	maxSteps := baseSteps
+	seenToolCalls := map[string]bool{}
 	var lastProvider, lastModel, reply string
 
 	if intent == "direct" {
@@ -451,7 +462,19 @@ func (s *Service) ChatStream(ctx context.Context, req ChatRequest, emit func(Str
 			}
 
 			messages = append(messages, choice)
+			newCallsThisStep := 0
 			for _, tc := range choice.ToolCalls {
+				key := canonicalToolCallKey(tc.Function.Name, tc.Function.Arguments)
+				if seenToolCalls[key] {
+					messages = append(messages, Message{
+						Role:       "tool",
+						ToolCallID: tc.ID,
+						Content:    "CONSULTA_DUPLICADA: Esta misma llamada ya se ejecutó en este turno. Usa el resultado anterior o consulta un término/precepto distinto.",
+					})
+					continue
+				}
+				seenToolCalls[key] = true
+				newCallsThisStep++
 				label := humanizeToolTrace(tc.Function.Name, tc.Function.Arguments)
 				addTrace(label)
 				out, refs := s.tools.Execute(ctx, tc.Function.Name, tc.Function.Arguments, fallbackDate)
@@ -461,6 +484,10 @@ func (s *Service) ChatStream(ctx context.Context, req ChatRequest, emit func(Str
 					ToolCallID: tc.ID,
 					Content:    out,
 				})
+			}
+			// Extend by 1 step (up to hardCap) if this step reached maxSteps with genuinely new searches.
+			if newCallsThisStep > 0 && step == maxSteps-1 && maxSteps < hardCap {
+				maxSteps++
 			}
 		}
 
@@ -513,4 +540,21 @@ func isSafeRasterDataURL(raw string) bool {
 		strings.HasPrefix(u, "data:image/jpg;base64,") ||
 		strings.HasPrefix(u, "data:image/webp;base64,") ||
 		strings.HasPrefix(u, "data:image/gif;base64,")
+}
+
+// canonicalToolCallKey normalizes a tool call (name + sorted JSON arguments) so identical calls
+// inside the same turn can be deduplicated without wasting a step or extra tokens.
+func canonicalToolCallKey(name, rawArgs string) string {
+	n := strings.ToLower(strings.TrimSpace(name))
+	trimmed := strings.TrimSpace(rawArgs)
+	if trimmed == "" {
+		return n + ":{}"
+	}
+	var parsed any
+	if err := json.Unmarshal([]byte(trimmed), &parsed); err == nil {
+		if b, err := json.Marshal(parsed); err == nil {
+			return n + ":" + string(b)
+		}
+	}
+	return n + ":" + trimmed
 }
