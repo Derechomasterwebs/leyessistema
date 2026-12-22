@@ -1,8 +1,10 @@
 /* ==========================================================================
-   LEX Workspace: Browser-like internal tabs (hybrid SSR + fetch swap),
-   internal bookmarks (separate from offline favorites), universal Telegram
-   login/sync, integrated right-bar AI button, server PDF queue toast with
-   progress % and Telegram send, and Telegram law-update follow hook.
+   LEX Workspace: Slim vertical right rail (Edge / Samsung Internet style)
+   on desktop, compact bottom bar on mobile, user-controlled internal tabs
+   (+ button or right-click menu on internal links), internal bookmarks
+   (separate from offline favorites), universal Telegram login/sync,
+   active sessions manager, PIN-protected delete-all, integrated AI button,
+   server PDF queue toast with % & Telegram send, and Telegram law follows.
    ========================================================================== */
 (() => {
   "use strict";
@@ -11,6 +13,7 @@
 
   const TABS_KEY = "lex_workspace_tabs_v1";
   const BM_KEY = "lex_internal_bookmarks_v1";
+  const RAIL_KEY = "lex_rail_collapsed_v1";
   const MAX_TABS = 24;
   const MAX_BMS = 200;
 
@@ -20,9 +23,10 @@
     bookmarks: [],
     follows: new Set(),
     me: { botConfigured: false, botUsername: "", botUrl: "", status: "guest", user: null },
-    pdfJobs: new Map(), // jobId -> jobSnapshot
-    openPopover: null,  // "bookmarks" | "account" | null
+    pdfJobs: new Map(),
+    openPopover: null, // "tabs" | "bookmarks" | "account" | null
     syncTimer: null,
+    railCollapsed: localStorage.getItem(RAIL_KEY) === "1",
   };
 
   function esc(s) {
@@ -37,9 +41,61 @@
     return s;
   }
 
+  function isInternalLinkHref(rawHref) {
+    if (!rawHref) return false;
+    let u;
+    try {
+      u = new URL(rawHref, window.location.origin);
+    } catch {
+      return false;
+    }
+    if (u.origin !== window.location.origin) return false;
+    const p = u.pathname;
+    if (p.startsWith("/admin") || p.startsWith("/api/") || p.startsWith("/static/")) return false;
+    if (/\/pdf$/i.test(p)) return false;
+    return p === "/" || p.startsWith("/l/") || p === "/buscar" || p === "/novedades" ||
+      p === "/tablon" || p.startsWith("/jurisprudencia/") || p.startsWith("/sentencias/");
+  }
+
   function genId() {
     if (window.crypto && crypto.randomUUID) return crypto.randomUUID().slice(0, 12);
     return Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+  }
+
+  function tabAbbrev(t) {
+    const u = String(t.url || "");
+    const tit = String(t.title || "").trim();
+    if (u === "/" || tit === "Inicio") return "🏠";
+    if (u.startsWith("/buscar")) return "🔎";
+    if (u.startsWith("/novedades")) return "🆕";
+    if (u.startsWith("/tablon")) return "📋";
+    if (u.startsWith("/privacidad")) return "🛡";
+    if (u.startsWith("/sentencias/")) return "ST";
+    if (u.startsWith("/jurisprudencia/")) return "TS";
+    // Common Spanish code shortcuts
+    const lower = tit.toLowerCase();
+    if (lower.includes("constitución española")) return "CE";
+    if (lower.includes("código civil")) return "CC";
+    if (lower.includes("código penal")) return "CP";
+    if (lower.includes("enjuiciamiento civil")) return "LEC";
+    if (lower.includes("enjuiciamiento criminal")) return "LECr";
+    if (lower.includes("estatuto de los trabajadores")) return "ET";
+    if (lower.includes("procedimiento administrativo")) return "LPAC";
+    if (lower.includes("régimen jurídico del sector público")) return "LRJ";
+    if (lower.includes("general tributaria")) return "LGT";
+    if (lower.includes("contratos del sector público")) return "LCSP";
+    if (lower.includes("jurisdicción social")) return "LRJS";
+    if (lower.includes("jurisdicción contencioso")) return "LJCA";
+    if (lower.includes("protección de datos")) return "LOPD";
+    if (lower.includes("poder judicial")) return "LOPJ";
+    const mNum = tit.match(/\b(\d{1,3})\/\d{4}\b/);
+    if (mNum) return "L" + mNum[1];
+    const clean = tit.replace(/[^A-Za-zÁÉÍÓÚÑáéíóúñ0-9\s]/g, "").trim();
+    const words = clean.split(/\s+/).filter((w) => w.length > 2);
+    if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
+    if (words.length === 1) return words[0].slice(0, 3).toUpperCase();
+    if (t.idBoe) return t.idBoe.slice(-3);
+    return "§";
   }
 
   function currentPageMeta() {
@@ -50,7 +106,7 @@
     const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
     let title = (document.title || "Inicio").split("|")[0].split("—")[0].trim();
     if (marker && marker.dataset.titulo) {
-      title = marker.dataset.titulo.slice(0, 48);
+      title = marker.dataset.titulo.slice(0, 60);
     }
     if (window.location.pathname === "/") title = "Inicio";
     else if (window.location.pathname === "/buscar") title = "Buscar: " + (params.get("q") || "").slice(0, 22);
@@ -181,6 +237,7 @@
       if (r.ok) {
         state.me = await r.json();
         renderAccountBtn();
+        syncFollowButtonUI();
         if (isLoggedIn()) {
           await pullAndMergeServerData();
         }
@@ -189,47 +246,63 @@
     } catch {}
   }
 
+  // Always update the CURRENT active tab on normal page navigation (never auto-spawn a tab).
   function ensureCurrentTab() {
     const meta = currentPageMeta();
     const existing = state.tabs.find((t) => t.id === state.activeTabId);
-    if (existing && (existing.url === meta.url || (existing.idBoe && existing.idBoe === meta.idBoe))) {
+    if (existing) {
       Object.assign(existing, meta);
       saveLocalTabs();
       return;
     }
-    const byUrl = state.tabs.find((t) => t.url === meta.url);
-    if (byUrl) {
-      state.activeTabId = byUrl.id;
-      Object.assign(byUrl, meta);
+    if (state.tabs.length > 0) {
+      state.activeTabId = state.tabs[0].id;
+      Object.assign(state.tabs[0], meta);
       saveLocalTabs();
       return;
     }
     const newTab = { id: genId(), scrollY: 0, ...meta };
     state.tabs.push(newTab);
-    if (state.tabs.length > MAX_TABS) state.tabs.shift();
     state.activeTabId = newTab.id;
     saveLocalTabs();
   }
 
-  /* ---------- Build Bar DOM ---------- */
-  const bar = document.createElement("nav");
+  /* ---------- Build Vertical Right Rail DOM ---------- */
+  const bar = document.createElement("aside");
   bar.id = "lex-tabs-bar";
-  bar.setAttribute("aria-label", "Pestañas internas y herramientas rápidas");
+  bar.setAttribute("aria-label", "Barra lateral de pestañas, marcadores, cuenta e IA");
   bar.innerHTML = `
+    <div class="lex-rail-top">
+      <button type="button" class="lex-bar-btn lex-collapse-btn" id="lex-btn-collapse-rail" title="Ocultar barra lateral">»</button>
+      <button type="button" class="lex-bar-btn lex-ai-dock-btn" id="lex-btn-ai-dock" title="Asistente IA">✨<span class="lex-btn-text"> IA</span></button>
+      <button type="button" class="lex-bar-btn" id="lex-btn-tabs-pop" title="Pestañas abiertas">📑<span class="lex-bar-badge" id="lex-tabs-count">1</span></button>
+    </div>
+    <div class="lex-bar-divider"></div>
     <div class="lex-tabs-scroll" id="lex-tabs-scroll"></div>
     <button type="button" class="lex-bar-btn" id="lex-btn-new-tab" title="Abrir nueva pestaña">+</button>
     <div class="lex-bar-divider"></div>
-    <div class="lex-bar-actions">
+    <div class="lex-rail-bottom">
       <button type="button" class="lex-bar-btn" id="lex-btn-bookmarks" title="Marcadores internos">★<span class="lex-btn-text"> Marcadores</span></button>
+      <button type="button" class="lex-bar-btn" id="lex-btn-pdf-dock" title="Descargas PDF en cola" hidden>📄<span class="lex-bar-badge" id="lex-pdf-count">0</span></button>
       <button type="button" class="lex-bar-btn" id="lex-btn-account" title="Cuenta Telegram (sincronización, avisos y PDF)">👤<span class="lex-btn-text"> Cuenta</span></button>
-      <button type="button" class="lex-bar-btn lex-ai-dock-btn" id="lex-btn-ai-dock" title="Abrir Asistente IA">✨<span class="lex-btn-text"> IA</span></button>
     </div>
   `;
+
+  const expandBtn = document.createElement("button");
+  expandBtn.id = "lex-rail-expand-btn";
+  expandBtn.type = "button";
+  expandBtn.title = "Mostrar barra lateral";
+  expandBtn.setAttribute("aria-label", "Mostrar barra lateral");
+  expandBtn.textContent = "«";
 
   const popover = document.createElement("div");
   popover.id = "lex-workspace-popover";
   popover.className = "lex-popover";
   popover.hidden = true;
+
+  const ctxMenu = document.createElement("div");
+  ctxMenu.id = "lex-link-ctx-menu";
+  ctxMenu.hidden = true;
 
   const pdfStack = document.createElement("div");
   pdfStack.id = "lex-pdf-toast-stack";
@@ -238,20 +311,21 @@
   subtleToast.id = "lex-subtle-toast";
   subtleToast.hidden = true;
 
+  function applyRailCollapsed() {
+    document.body.classList.toggle("lex-rail-collapsed", state.railCollapsed);
+  }
+
   function mount() {
-    const header = document.getElementById("topbar");
-    const tmBanner = document.getElementById("time-machine-banner");
-    const workspace = document.getElementById("workspace");
-    if (tmBanner && tmBanner.parentNode) {
-      tmBanner.insertAdjacentElement("afterend", bar);
-    } else if (header && header.parentNode) {
-      header.insertAdjacentElement("afterend", bar);
-    } else if (workspace && workspace.parentNode) {
-      workspace.parentNode.insertBefore(bar, workspace);
-    } else {
-      document.body.prepend(bar);
-    }
+    document.body.appendChild(bar);
+    document.body.appendChild(expandBtn);
+    document.body.appendChild(popover);
+    document.body.appendChild(ctxMenu);
+    document.body.appendChild(pdfStack);
+    document.body.appendChild(subtleToast);
     document.body.classList.add("has-lex-bar");
+    applyRailCollapsed();
+
+    const header = document.getElementById("topbar");
     if (header) {
       const syncTopbarH = () => {
         const h = Math.round(header.getBoundingClientRect().height || 58);
@@ -264,13 +338,24 @@
         window.addEventListener("resize", syncTopbarH, { passive: true });
       }
     }
-    document.body.appendChild(popover);
-    document.body.appendChild(pdfStack);
-    document.body.appendChild(subtleToast);
+
+    document.getElementById("lex-btn-collapse-rail").onclick = () => {
+      state.railCollapsed = true;
+      localStorage.setItem(RAIL_KEY, "1");
+      closePopover();
+      applyRailCollapsed();
+    };
+    expandBtn.onclick = () => {
+      state.railCollapsed = false;
+      localStorage.setItem(RAIL_KEY, "0");
+      applyRailCollapsed();
+    };
 
     document.getElementById("lex-btn-new-tab").onclick = () => openInNewTab("/", "Inicio");
+    document.getElementById("lex-btn-tabs-pop").onclick = () => togglePopover("tabs");
     document.getElementById("lex-btn-bookmarks").onclick = () => togglePopover("bookmarks");
     document.getElementById("lex-btn-account").onclick = () => togglePopover("account");
+    document.getElementById("lex-btn-pdf-dock").onclick = () => renderPDFStack();
     document.getElementById("lex-btn-ai-dock").onclick = () => {
       closePopover();
       if (window.LEX_AI && typeof window.LEX_AI.toggle === "function") {
@@ -278,10 +363,34 @@
       }
     };
 
+    // Hide popovers / context menu when clicking outside
     document.addEventListener("click", (e) => {
       if (!popover.hidden && !popover.contains(e.target) && !bar.contains(e.target)) {
         closePopover();
       }
+      if (!ctxMenu.hidden && !ctxMenu.contains(e.target)) {
+        hideCtxMenu();
+      }
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        hideCtxMenu();
+        closePopover();
+      }
+    });
+
+    // Right-click custom context menu on internal links (desktop)
+    document.addEventListener("contextmenu", (e) => {
+      if (e.shiftKey) return; // Shift+RightClick keeps native browser menu
+      const a = e.target.closest("a[href]");
+      if (!a) return;
+      const href = a.getAttribute("href") || "";
+      if (!isInternalLinkHref(href)) return;
+      e.preventDefault();
+      const abs = new URL(href, window.location.origin);
+      const relUrl = safeRelUrl(abs.pathname + abs.search + abs.hash);
+      const label = (a.innerText || a.title || relUrl).trim().slice(0, 60);
+      showLinkCtxMenu(e.clientX, e.clientY, relUrl, label);
     });
 
     // Intercept PDF downloads on norma pages to use bounded server queue with % + Telegram option
@@ -298,7 +407,7 @@
       startPDFJob(idBoe, fecha, false);
     });
 
-    // Hook internal tab navigation on internal law/page links when holding Alt or clicking tab buttons
+    // Explicit open-in-tab helper buttons
     document.addEventListener("click", (e) => {
       const btnNew = e.target.closest("[data-open-tab]");
       if (btnNew) {
@@ -337,15 +446,87 @@
     });
   }
 
+  /* ---------- Right-click Context Menu for Internal Links ---------- */
+  function hideCtxMenu() {
+    ctxMenu.hidden = true;
+    ctxMenu.innerHTML = "";
+  }
+
+  function showLinkCtxMenu(x, y, relUrl, label) {
+    ctxMenu.innerHTML = `
+      <button type="button" class="lex-ctx-item" data-ctx="here">📄 Abrir en esta pestaña</button>
+      <button type="button" class="lex-ctx-item" data-ctx="newtab">🗂 Abrir en nueva pestaña interna</button>
+      <button type="button" class="lex-ctx-item" data-ctx="browser">↗ Abrir en pestaña del navegador</button>
+      <div class="lex-ctx-sep"></div>
+      <button type="button" class="lex-ctx-item" data-ctx="bookmark">★ Guardar en marcadores internos</button>
+      <button type="button" class="lex-ctx-item" data-ctx="copy">🔗 Copiar enlace</button>
+    `;
+    ctxMenu.hidden = false;
+    const rectW = 235;
+    const rectH = 195;
+    const left = Math.min(x, window.innerWidth - rectW - 10);
+    const top = Math.min(y, window.innerHeight - rectH - 10);
+    ctxMenu.style.left = Math.max(8, left) + "px";
+    ctxMenu.style.top = Math.max(8, top) + "px";
+
+    ctxMenu.querySelectorAll("[data-ctx]").forEach((btn) => {
+      btn.onclick = () => {
+        const act = btn.dataset.ctx;
+        hideCtxMenu();
+        if (act === "here") {
+          navigateInPlace(relUrl, { push: true });
+        } else if (act === "newtab") {
+          openInNewTab(relUrl, label || "Ley");
+        } else if (act === "browser") {
+          window.open(relUrl, "_blank", "noopener,noreferrer");
+        } else if (act === "bookmark") {
+          const mLaw = relUrl.match(/^\/l\/(BOE-[A-Z]-\d{4}-\d+)/i);
+          const bm = {
+            id: genId(),
+            url: relUrl,
+            title: label || relUrl,
+            idBoe: mLaw ? mLaw[1].toUpperCase() : "",
+            bloque: "",
+            artSlug: "",
+            fecha: "",
+            note: "",
+            folder: "",
+            createdAt: new Date().toISOString(),
+          };
+          state.bookmarks.unshift(bm);
+          state.bookmarks = state.bookmarks.slice(0, MAX_BMS);
+          saveLocalBookmarks();
+          if (isLoggedIn()) {
+            fetch("/api/v1/user/bookmarks", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              credentials: "same-origin",
+              body: JSON.stringify(bm),
+            }).catch(() => {});
+          }
+          showSubtleToast(`★ Guardado en marcadores internos: <strong>${esc(bm.title)}</strong>`);
+        } else if (act === "copy") {
+          const full = window.location.origin + relUrl;
+          navigator.clipboard?.writeText(full).catch(() => {});
+          showSubtleToast("🔗 Enlace copiado al portapapeles.");
+        }
+      };
+    });
+  }
+
   /* ---------- Tabs rendering & hybrid SSR navigation ---------- */
   function renderTabs() {
     const sc = document.getElementById("lex-tabs-scroll");
+    const cnt = document.getElementById("lex-tabs-count");
+    if (cnt) cnt.textContent = String(state.tabs.length);
     if (!sc) return;
+
     sc.innerHTML = state.tabs.map((t) => {
       const active = t.id === state.activeTabId;
+      const abbr = tabAbbrev(t);
       return `
-        <div class="lex-tab-chip ${active ? "active" : ""}" data-tab-id="${esc(t.id)}" title="${esc(t.title)}">
-          <span class="lex-tab-label">${esc(t.title || t.idBoe || "Pestaña")}</span>
+        <div class="lex-tab-chip ${active ? "active" : ""}" data-tab-id="${esc(t.id)}" title="${esc(t.title || t.url)}">
+          <span>${esc(abbr)}</span>
           ${state.tabs.length > 1 ? `<button type="button" class="lex-tab-close" data-close-id="${esc(t.id)}" aria-label="Cerrar pestaña">×</button>` : ""}
         </div>`;
     }).join("");
@@ -362,10 +543,7 @@
         closeTab(btn.dataset.closeId);
       };
     });
-    const actEl = sc.querySelector(".lex-tab-chip.active");
-    if (actEl && actEl.scrollIntoView) {
-      actEl.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" });
-    }
+    if (state.openPopover === "tabs") renderTabsPopover();
   }
 
   function saveCurrentScroll() {
@@ -472,10 +650,11 @@
     }
   }
 
-  /* ---------- Popovers: Internal Bookmarks & Universal Account ---------- */
+  /* ---------- Popovers: Tabs, Bookmarks & Account ---------- */
   function closePopover() {
     state.openPopover = null;
     popover.hidden = true;
+    popover.classList.remove("lex-popover-bottom");
   }
 
   function togglePopover(kind) {
@@ -485,8 +664,53 @@
     }
     state.openPopover = kind;
     popover.hidden = false;
-    if (kind === "bookmarks") renderBookmarksPopover();
+    popover.classList.toggle("lex-popover-bottom", kind === "bookmarks" || kind === "account");
+    if (kind === "tabs") renderTabsPopover();
+    else if (kind === "bookmarks") renderBookmarksPopover();
     else if (kind === "account") renderAccountPopover();
+  }
+
+  function renderTabsPopover() {
+    const listHtml = state.tabs.map((t) => {
+      const active = t.id === state.activeTabId;
+      return `
+        <div class="lex-bm-item ${active ? "active" : ""}" style="cursor:pointer;" data-pop-tab="${esc(t.id)}">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <span class="lex-bm-title" style="flex:1;">${esc(tabAbbrev(t))} · ${esc(t.title || t.url)}</span>
+            ${state.tabs.length > 1 ? `<button type="button" class="lex-tab-close" data-pop-close-tab="${esc(t.id)}" aria-label="Cerrar">×</button>` : ""}
+          </div>
+          <div style="font-size:0.7rem;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(t.url)}</div>
+        </div>`;
+    }).join("");
+
+    popover.innerHTML = `
+      <div class="lex-popover-head">
+        <span>📑 Pestañas abiertas (${state.tabs.length})</span>
+        <button type="button" class="icon-btn" id="lex-pop-close" aria-label="Cerrar">✕</button>
+      </div>
+      <div class="lex-popover-body">
+        <button type="button" class="nav-pill active" id="lex-pop-new-tab" style="width:100%;justify-content:center;">+ Nueva pestaña</button>
+        ${listHtml}
+      </div>`;
+
+    popover.querySelector("#lex-pop-close").onclick = closePopover;
+    popover.querySelector("#lex-pop-new-tab").onclick = () => {
+      closePopover();
+      openInNewTab("/", "Inicio");
+    };
+    popover.querySelectorAll("[data-pop-tab]").forEach((el) => {
+      el.onclick = (e) => {
+        if (e.target.closest("[data-pop-close-tab]")) return;
+        closePopover();
+        switchToTab(el.dataset.popTab);
+      };
+    });
+    popover.querySelectorAll("[data-pop-close-tab]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        closeTab(btn.dataset.popCloseTab);
+      };
+    });
   }
 
   function renderBookmarksPopover() {
@@ -575,10 +799,11 @@
     if (!btn) return;
     if (isLoggedIn()) {
       const name = state.me.user.firstName || state.me.user.username || "Cuenta";
-      btn.innerHTML = `●<span class="lex-btn-text"> ${esc(name)}</span>`;
+      const init = name.slice(0, 1).toUpperCase();
+      btn.innerHTML = `<span style="font-weight:700;font-size:0.84rem;">${esc(init)}</span><span class="lex-online-dot"></span>`;
       btn.title = `Conectado como ${name} (Telegram)`;
     } else {
-      btn.innerHTML = `👤<span class="lex-btn-text"> Cuenta</span>`;
+      btn.innerHTML = `👤`;
       btn.title = "Iniciar sesión gratis con Telegram (sincronizar pestañas, marcadores, avisos y PDF)";
     }
   }
@@ -830,6 +1055,12 @@
   }
 
   function renderPDFStack() {
+    const dockBtn = document.getElementById("lex-btn-pdf-dock");
+    const dockCnt = document.getElementById("lex-pdf-count");
+    if (dockBtn && dockCnt) {
+      dockBtn.hidden = state.pdfJobs.size === 0;
+      dockCnt.textContent = String(state.pdfJobs.size);
+    }
     if (!state.pdfJobs.size) {
       pdfStack.innerHTML = "";
       return;
@@ -1005,6 +1236,7 @@
         state.me = { ...state.me, status: "guest", user: null };
         state.follows.clear();
         state.bookmarks = [];
+        lastTabsHash = "";
         renderAccountBtn();
       };
     }
@@ -1017,7 +1249,7 @@
     setTimeout(() => {
       if (localStorage.getItem("lex_tour_seen_v1") === "1") return;
       showSubtleToast(
-        "👋 ¿Primera vez por aquí? Te enseñamos en 20 s las pestañas, marcadores, PDFs y la IA.",
+        "👋 ¿Primera vez por aquí? Te enseñamos en 20 s la barra derecha, pestañas, marcadores, PDFs y la IA.",
         {
           label: "Ver guía",
           onClick: () => {
