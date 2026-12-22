@@ -533,7 +533,8 @@ mark { background: var(--highlight); color: inherit; padding: 0 2px; border-radi
   pointer-events: none;
   transition: opacity 0.2s ease;
 }
-#ui-backdrop.visible {
+#ui-backdrop.visible,
+#ui-backdrop.active {
   opacity: 1;
   pointer-events: auto;
 }
@@ -1041,6 +1042,8 @@ mark { background: var(--highlight); color: inherit; padding: 0 2px; border-radi
     position: fixed;
     inset: 0;
     background: rgba(15, 23, 42, 0.45);
+    opacity: 1;
+    pointer-events: auto;
     z-index: 70;
   }
   .norma-toolbar {

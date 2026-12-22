@@ -157,9 +157,14 @@
     const backdrop = document.getElementById("ui-backdrop");
     const drawer = document.getElementById("drawer");
     if (backdrop && sidebar && drawer) {
+      let lastIsMobile = window.innerWidth <= 768;
       const syncBackdrop = () => {
         const isMobile = window.innerWidth <= 768;
         const isTablet = window.innerWidth <= 1024;
+        if (isMobile && !lastIsMobile) {
+          sidebar.classList.add("collapsed");
+        }
+        lastIsMobile = isMobile;
         const sideOpen = isMobile && !sidebar.classList.contains("collapsed");
         const drawerOpen = isTablet && !drawer.hidden;
         backdrop.classList.toggle("active", sideOpen || drawerOpen);
@@ -172,6 +177,12 @@
       new MutationObserver(syncBackdrop).observe(sidebar, { attributes: true, attributeFilter: ["class"] });
       new MutationObserver(syncBackdrop).observe(drawer, { attributes: true, attributeFilter: ["hidden"] });
       window.addEventListener("resize", syncBackdrop, { passive: true });
+      document.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape" && window.innerWidth <= 768 && !sidebar.classList.contains("collapsed")) {
+          sidebar.classList.add("collapsed");
+          syncBackdrop();
+        }
+      });
     }
 
     // Time machine date selector (debounce + validate year so typing digits never reloads prematurely)
