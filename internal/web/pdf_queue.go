@@ -15,7 +15,7 @@ import (
 	"github.com/Derechomasterwebs/leyessistema/internal/timemachine"
 )
 
-const pdfTemplateVersion = "v2"
+const pdfTemplateVersion = "v3"
 
 func (s *Server) buildNormaPDFHTML(ctx context.Context, idBoe, cd string) (htmlDoc []byte, filename string, nTitle string, artCount int, err error) {
 	n, err := s.loadNormaRow(ctx, idBoe)
@@ -93,7 +93,7 @@ th { background: #f1f5f9; font-family: DejaVu Sans, sans-serif; }
 </style></head><body><section class="cover">`)
 
 	fmt.Fprintf(&buf, `<div class="kicker">Código Jurídico · Legislación Española Consolidada</div><h1>%s</h1><div class="cover-bar"></div>`, html.EscapeString(n.Titulo))
-	fmt.Fprintf(&buf, `<div class="meta"><strong>Identificador BOE:</strong> %s<br><strong>Rango / Ámbito:</strong> %s · %s<br><strong>Edición:</strong> %s<br><strong>Publicación BOE:</strong> %s · <strong>Última actualización:</strong> %s<br><strong>Preceptos:</strong> %d · <strong>Bloques:</strong> %d<br><strong>Fuente oficial:</strong> %s/l/%s/title1</div>`,
+	fmt.Fprintf(&buf, `<div class="meta"><strong>Identificador BOE:</strong> %s<br><strong>Rango / Ámbito:</strong> %s · %s<br><strong>Edición:</strong> %s<br><strong>Publicación BOE:</strong> %s · <strong>Última actualización:</strong> %s<br><strong>Preceptos:</strong> %d · <strong>Bloques:</strong> %d<br><strong>Ver actualizaciones:</strong> %s/l/%s/title1<br><strong>Fuente oficial (BOE):</strong> https://www.boe.es/buscar/act.php?id=%s</div>`,
 		html.EscapeString(n.IDBOE),
 		html.EscapeString(n.Rango),
 		html.EscapeString(n.Ambito),
@@ -103,6 +103,7 @@ th { background: #f1f5f9; font-family: DejaVu Sans, sans-serif; }
 		len(artViews),
 		len(bloques),
 		html.EscapeString(s.cfg.SiteURL),
+		html.EscapeString(n.IDBOE),
 		html.EscapeString(n.IDBOE),
 	)
 
