@@ -523,7 +523,7 @@
   panel.setAttribute("aria-label", "Leia — Asistente jurídico");
   panel.innerHTML = `
     <div class="ai-header">
-      <div class="ai-title"><span class="ai-title-icon">${AI_SVG.scale}</span><span>Leia</span><span class="ai-badge" id="ai-status-badge">BOE</span></div>
+      <div class="ai-title"><span class="ai-title-icon">${AI_SVG.scale}</span><span>Leia</span><span class="ai-badge" id="ai-status-badge">IA</span></div>
       <button type="button" class="ai-icon-btn" id="ai-btn-new-chat-top" title="Nueva conversación" aria-label="Nueva conversación">${AI_SVG.plus}</button>
       <button type="button" class="ai-icon-btn" id="ai-btn-history" title="Historial (30 días, prorrogables en los últimos 10)" aria-label="Historial">${AI_SVG.history}</button>
       <button type="button" class="ai-icon-btn" id="ai-btn-settings" title="Configuración API / Privacidad" aria-label="Configuración">${AI_SVG.settings}</button>
@@ -559,7 +559,7 @@
           <div class="ai-att-bar" id="ai-att-bar" style="display:none;"></div>
           <div class="ai-input-row">
             <input type="file" id="ai-file-input" multiple accept="image/*,.pdf,.txt,.md,.csv,.json,.xml,.html,.log" hidden>
-            <button type="button" class="ai-attach-btn" id="ai-btn-attach" title="Adjuntar PDF, imagen o texto (se compacta automáticamente)" aria-label="Adjuntar archivo">${AI_SVG.clip}</button>
+            <button type="button" class="ai-attach-btn" id="ai-btn-attach" title="Adjuntar PDF, imagen o texto" aria-label="Adjuntar archivo">${AI_SVG.clip}</button>
             <textarea id="ai-input" rows="1" placeholder="Pregunta o cita un art. (ej. 138 cp)…"></textarea>
             <button type="button" class="ai-send-btn" id="ai-btn-send">Enviar</button>
           </div>
@@ -768,7 +768,7 @@
         quota.textContent = "";
       }
     } else {
-      badge.textContent = "BYOK Local";
+      badge.textContent = "Mi clave";
       quota.textContent = state.byokConfig.model || "sin modelo";
     }
   }
@@ -1174,8 +1174,8 @@
         </div>
       </div>` : ""}
       <div class="ai-auth-box">
-        <strong>🔑 Tu propia API (BYOK · sin registro)</strong>
-        <p style="margin:0;color:var(--text-muted);font-size:0.76rem;">Tu clave <strong>nunca se envía a este servidor</strong>. Se cifra en local con AES-GCM (contraseña opcional) o se guarda solo durante esta sesión.</p>
+        <strong>🔑 Tu propia clave de IA</strong>
+        <p style="margin:0;color:var(--text-muted);font-size:0.76rem;">Tu clave <strong>nunca se envía a nuestros servidores</strong>. Se guarda cifrada en este navegador (contraseña opcional) o solo durante esta sesión.</p>
         <label>Proveedor
           <select id="ai-byok-provider">
             ${Object.entries(PRESETS).map(([k, v]) => `<option value="${k}" ${cfg.provider === k ? "selected" : ""}>${esc(v.label)}</option>`).join("")}
@@ -1194,7 +1194,7 @@
         <label>Tu API Key (vacío = mantener)
           <input type="password" id="ai-byok-key" placeholder="${cfg.encryptedKey ? "Clave cifrada guardada" : "Pega tu clave (gsk_..., AIzaSy..., sk-...)"}" autocomplete="off">
         </label>
-        <label>Contraseña local para cifrar/desbloquear (AES-GCM)
+        <label>Contraseña local para cifrar/desbloquear
           <input type="password" id="ai-byok-pass" placeholder="Opcional si eliges 'solo esta sesión'" autocomplete="off">
         </label>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">

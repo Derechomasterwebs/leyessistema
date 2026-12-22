@@ -2,7 +2,7 @@
 <div class="sidebar-section-title">Información legal</div>
 <a href="#privacidad" class="toc-link active">1. Política de Privacidad</a>
 <a href="#datos" class="toc-link">2. Datos que se tratan</a>
-<a href="#ia-y-local" class="toc-link">3. Chat IA, BYOK y localStorage</a>
+<a href="#ia-y-local" class="toc-link">3. Leia y preferencias</a>
 <a href="#terceros" class="toc-link">4. Servicios de terceros</a>
 <a href="#cookies" class="toc-link">5. Cookies técnicas</a>
 <a href="#derechos" class="toc-link">6. Derechos RGPD</a>
@@ -15,44 +15,44 @@
   <header class="norma-header" id="privacidad">
     <h1 class="norma-title">Política de Privacidad y Aviso Legal</h1>
     <p style="margin:0;color:var(--text-muted);font-size:0.9rem;">
-      Información transparente y ajustada exactamente al funcionamiento técnico de esta plataforma · Marco normativo: RGPD (UE) 2016/679, LOPDGDD (LO 3/2018) y LSSI-CE (Ley 34/2002).
+      Información clara y transparente sobre el tratamiento de datos y las condiciones de uso · Marco normativo: RGPD (UE) 2016/679, LOPDGDD (LO 3/2018) y LSSI-CE (Ley 34/2002).
     </p>
   </header>
 
   <section class="articulo-card" id="datos" style="margin-bottom:18px;">
     <h2 style="margin-top:0;">1. Responsable y principio de minimización</h2>
-    <p>Esta plataforma está diseñada para consultar legislación consolidada del Boletín Oficial del Estado (BOE) con el mínimo tratamiento posible de datos personales. <strong>No existen cuentas de lectura obligatorias, ni publicidad, ni rastreadores de analítica de terceros.</strong></p>
+    <p>Esta plataforma está diseñada para consultar legislación española consolidada con el mínimo tratamiento posible de datos personales. <strong>No existen cuentas de lectura obligatorias, ni publicidad, ni rastreadores de analítica de terceros.</strong></p>
 
     <h3>Qué datos pueden tratarse según las funciones que uses</h3>
     <ul>
-      <li><strong>Lectura pública del portal (sin login):</strong> no se solicitan ni almacenan datos personales de usuario en la base de datos. Únicamente se procesan los registros técnicos estándar de red necesarios para servir la web (por ejemplo, dirección IP en logs operativos o a través del proxy/CDN si se utiliza Cloudflare).</li>
-      <li><strong>Notificaciones Push (opcional):</strong> solo si activas voluntariamente los avisos de reformas del BOE, se guarda en SQLite el <em>endpoint</em> de suscripción Web Push y sus claves criptográficas públicas para poder enviarte la notificación, sin asociarlo a tu nombre ni correo.</li>
-      <li><strong>Cuenta universal con Telegram (opcional):</strong> cuando inicias sesión con Telegram se almacenan en SQLite (tabla <code>ai_users</code>) tu identificador numérico (<code>telegram_id</code>), nombre y apellidos públicos, <code>@username</code>, URL de avatar (<code>photo_url</code>, solo si es <code>https://</code>), nota opcional de solicitud, IP/cliente recortados para seguridad y fechas de acceso.</li>
-      <li><strong>Funciones sincronizadas asociadas a tu cuenta (opcionales):</strong>
+      <li><strong>Lectura pública del portal (sin sesión):</strong> no se solicitan ni almacenan datos personales identificativos. Únicamente se procesan los registros técnicos estándar de red necesarios para prestar el servicio y proteger su seguridad.</li>
+      <li><strong>Notificaciones del navegador (opcional):</strong> solo si activas voluntariamente los avisos de reformas normativas, se guarda la suscripción técnica necesaria para enviarte dichas notificaciones, sin asociarla a tu nombre ni correo electrónico.</li>
+      <li><strong>Cuenta opcional con Telegram:</strong> si decides iniciar sesión con Telegram, se guardan tu identificador numérico, nombre y apellidos públicos, nombre de usuario, imagen de perfil (si es pública), fechas de acceso y datos básicos de seguridad de la sesión.</li>
+      <li><strong>Funciones sincronizadas en tu cuenta (opcionales):</strong>
         <ul>
-          <li><strong>Pestañas internas (<code>user_workspace_tabs</code>):</strong> URL relativa, título, norma/artículo, fecha de Máquina del Tiempo y posición de scroll (máx. 30 pestañas).</li>
-          <li><strong>Marcadores internos (<code>user_bookmarks</code>):</strong> URL relativa, título, nota opcional y carpeta (máx. 300 marcadores).</li>
-          <li><strong>Notas y subrayados privados (<code>user_notes</code> / <code>user_highlights</code>):</strong> apuntes y citas subrayadas por artículo (máx. 500 notas y 1.000 subrayados).</li>
-          <li><strong>Leyes seguidas por Telegram (<code>user_law_follows</code>):</strong> identificadores BOE que quieres vigilar para recibir avisos por Telegram cuando cambien (máx. 200).</li>
-          <li><strong>Sesiones y dispositivos activos (<code>ai_sessions</code> / <code>ai_session_meta</code>):</strong> hash SHA-256 de la sesión, etiqueta aproximada de navegador/SO, IP y última actividad para que puedas ver dónde tienes sesión iniciada y cerrar otras sesiones.</li>
+          <li><strong>Pestañas y posición de lectura:</strong> normas y artículos que mantienes abiertos entre dispositivos.</li>
+          <li><strong>Marcadores internos:</strong> enlaces guardados, notas breves y carpetas organizativas.</li>
+          <li><strong>Notas y subrayados privados:</strong> apuntes y pasajes marcados por artículo.</li>
+          <li><strong>Leyes seguidas:</strong> normas que eliges seguir para recibir avisos cuando cambien.</li>
+          <li><strong>Historial del buscador:</strong> tus búsquedas recientes se sincronizan en tu cuenta y se conservan durante un máximo de <strong>180 días</strong>.</li>
+          <li><strong>Perfil de personalización:</strong> las áreas temáticas y normas que consultas con más frecuencia se vinculan a tu cuenta para adaptar las recomendaciones de inicio. Puedes borrarlo o exportarlo en cualquier momento.</li>
+          <li><strong>Sesiones activas:</strong> información básica del dispositivo y última actividad para que puedas revisar dónde tienes la sesión iniciada y cerrarla remotamente.</li>
         </ul>
       </li>
-      <li><strong>Cola de PDFs en servidor:</strong> al solicitar un PDF se guarda temporalmente en caché en disco (sin datos personales) y, si pides enviártelo a Telegram, se remite vía <code>sendDocument</code> usando tu <code>telegram_id</code>.</li>
-      <li><strong>Permiso específico para Chat IA compartido:</strong> aunque el inicio de sesión es universal para sincronización, avisos y PDFs, el acceso al Chat IA con las APIs del servidor sigue requiriendo aprobación del administrador (estado <code>approved</code> y contador diario <code>ai_usage</code>).</li>
-      <li><strong>Administración técnica (<code>/admin</code>):</strong> acceso exclusivo mediante tokens temporales efímeros generados por CLI (almacenados como hash en <code>admin_tokens</code>).</li>
+      <li><strong>Descarga de PDFs:</strong> cuando solicitas recibir un documento en Telegram, se remite directamente a tu cuenta vinculada.</li>
+      <li><strong>Acceso a Leia (asistente jurídica):</strong> el uso de Leia con la capacidad compartida del portal puede requerir autorización previa y está sujeto a un límite diario de uso para garantizar su disponibilidad.</li>
     </ul>
   </section>
 
   <section class="articulo-card" id="ia-y-local" style="margin-bottom:18px;">
-    <h2 style="margin-top:0;">2. Chat de IA, modo BYOK y almacenamiento local</h2>
+    <h2 style="margin-top:0;">2. Leia (asistente jurídica), clave propia y datos en tu dispositivo</h2>
     <ul>
-      <li><strong>Las conversaciones NO se guardan en el servidor:</strong> tanto en el modo Portal (Telegram) como en el modo «Mi API» (BYOK), el contenido de tus mensajes, resúmenes automáticos y archivos adjuntos <strong>no se persiste en la base de datos SQLite</strong>. En el modo Portal solo se procesan en memoria durante la petición para consultar la legislación local y obtener la respuesta del proveedor de IA.</li>
-      <li><strong>Historial local de 30 días prorrogables:</strong> el historial del chat se guarda exclusivamente en el almacenamiento local de tu navegador (<code>localStorage</code>) con una caducidad automática de <strong>30 días</strong> (prorrogable manualmente por el usuario en bloques de +30 días con el botón correspondiente). Puedes borrarlo en cualquier momento desde el propio chat.</li>
-      <li><strong>Modo «Mi API» (BYOK · sin registro):</strong> si decides usar tu propia clave de API (Groq, Gemini, OpenRouter, OpenAI, DeepSeek, Mistral, Ollama u otro endpoint compatible), <strong>tu clave nunca se envía a este servidor</strong>. La petición se realiza directamente desde tu navegador al proveedor elegido. Si defines una contraseña local, la clave se cifra en tu navegador mediante Web Crypto API (<code>AES-GCM</code> + <code>PBKDF2</code>); si no defines contraseña, permanece únicamente en <code>sessionStorage</code> durante esa pestaña.</li>
-      <li><strong>Otros datos locales del navegador:</strong> preferencias de interfaz (tema claro/oscuro, personalización, aviso de tutorial visto), pestañas y marcadores locales, historial reciente de búsquedas, favoritas offline y caché del Service Worker (las rutas <code>/admin</code>, <code>/api/v1/ai/*</code>, <code>/api/v1/user/*</code> y <code>/api/v1/pdf/*</code> quedan excluidas de la caché offline y de CDN).</li>
+      <li><strong>Conversaciones con Leia (30 días prorrogables):</strong> si utilizas tu cuenta del portal, tus conversaciones se sincronizan para que puedas continuarlas entre dispositivos y se conservan durante <strong>30 días</strong> (prorrogables manualmente antes de su caducidad). Puedes eliminar cualquier conversación o todo tu historial en cualquier momento.</li>
+      <li><strong>Uso con tu propia clave de IA:</strong> si prefieres configurar tu propia clave de un proveedor externo, <strong>tu clave nunca se envía a nuestros servidores</strong>. La comunicación se realiza directamente desde tu navegador con el proveedor que elijas. Si defines una contraseña local, la clave se almacena cifrada en tu propio dispositivo; si no, solo permanece activa durante la sesión abierta.</li>
+      <li><strong>Datos guardados en tu navegador:</strong> preferencias visuales (tema claro u oscuro, aviso de bienvenida), leyes favoritas guardadas para lectura sin conexión, y copias temporales de trabajo cuando no has iniciado sesión o navegas sin conexión.</li>
     </ul>
     <p style="padding:10px 12px;border-left:4px solid var(--accent);background:var(--surface-alt);border-radius:6px;margin-bottom:0;">
-      <strong>Aviso de uso responsable:</strong> no introduzcas datos personales reales de clientes, terceros, menores ni expedientes identificables (nombres completos, DNI, direcciones, historias clínicas, etc.) en el chat IA, especialmente al utilizar cuotas gratuitas compartidas de terceros.
+      <strong>Aviso de uso responsable:</strong> no introduzcas datos personales reales de clientes, terceros, menores ni expedientes identificables (nombres completos, DNI, direcciones, historias clínicas, etc.) en el chat con Leia.
     </p>
   </section>
 
@@ -60,34 +60,36 @@
     <h2 style="margin-top:0;">3. Encargados y servicios de terceros</h2>
     <p>Solo se produce comunicación con servicios externos cuando activas o utilizas la función correspondiente:</p>
     <ul>
-      <li><strong>Proveedores de IA (modo Portal):</strong> el servidor reenvía el texto de la consulta, el resumen de conversación, el contexto legislativo seleccionado y los archivos/imágenes adjuntos a las APIs configuradas en <code>/admin</code> (actualmente <strong>Groq</strong> y/o <strong>Google Gemini</strong>). En el modo BYOK, la comunicación es directa entre tu navegador y el proveedor que tú elijas.</li>
-      <li><strong>Telegram (Login Widget y bot de avisos/PDF/aprobación):</strong> se usa para verificar criptográficamente tu identidad (HMAC-SHA256), enviarte los PDFs que solicites, avisarte de cambios en las leyes que sigas, mandarte un PIN de seguridad al borrar tu cuenta y notificar a los aprobadores designados si solicitas acceso al Chat IA compartido. Los aprobadores <strong>no</strong> tienen acceso al panel <code>/admin</code>.</li>
-      <li><strong>CDNs bajo demanda:</strong> al abrir el chat o adjuntar un PDF, el navegador puede cargar <code>marked.min.js</code> o <code>pdf.js</code> desde <code>cdn.jsdelivr.net</code>.</li>
-      <li><strong>Infraestructura CDN / Proxy (Cloudflare, si está activo):</strong> en despliegues protegidos por Cloudflare, el tráfico pasa por su red para seguridad, rendimiento y caché de contenido público. Las rutas privadas (<code>/admin</code>, <code>/api/v1/ai/*</code>, <code>/api/v1/user/*</code>, <code>/api/v1/pdf/*</code>, <code>/api/v1/push/status</code>) envían cabeceras <code>private, no-store</code> y <code>CDN-Cache-Control: no-store</code> para impedir su almacenamiento en caché.</li>
+      <li><strong>Proveedores de inteligencia artificial:</strong> al consultar a Leia a través del portal, el texto de tu consulta, el contexto normativo seleccionado y los archivos o imágenes que adjuntes se procesan mediante los proveedores de IA configurados para el servicio. Si usas tu propia clave, la comunicación es directa entre tu navegador y tu proveedor.</li>
+      <li><strong>Telegram:</strong> se emplea únicamente si decides iniciar sesión, seguir leyes, recibir PDFs, recibir avisos o confirmar la eliminación de tu cuenta mediante un código PIN de seguridad.</li>
+      <li><strong>Redes de entrega de contenido e infraestructura:</strong> el servicio puede apoyarse en proveedores estándar de alojamiento, distribución y seguridad web para garantizar la disponibilidad y protección frente a abusos.</li>
     </ul>
   </section>
 
   <section class="articulo-card" id="cookies" style="margin-bottom:18px;">
     <h2 style="margin-top:0;">4. Cookies técnicas y base jurídica</h2>
-    <p>Esta web utiliza <strong>únicamente cookies técnicas estrictamente necesarias</strong> (exentas de consentimiento previo conforme al artículo 22.2 de la LSSI-CE):</p>
+    <p>Esta web utiliza <strong>únicamente cookies técnicas estrictamente necesarias</strong> (exentas de consentimiento previo conforme al artículo 22.2 de la LSSI-CE) para mantener tu sesión iniciada de forma segura cuando utilizas una cuenta opcional.</p>
+    <p><strong>Base jurídica del tratamiento:</strong> ejecución del servicio solicitado y consentimiento al iniciar sesión o activar notificaciones (art. 6.1.a/b RGPD), e interés legítimo en la seguridad técnica y la prevención de abusos (art. 6.1.f RGPD).</p>
+    <p><strong>Conservación de datos:</strong></p>
     <ul>
-      <li><code>lex_ai_session</code>: sesión universal tras iniciar sesión con Telegram (<code>HttpOnly</code>, <code>SameSite=Lax</code>, <code>Secure</code> en HTTPS; duración deslizante de hasta <strong>180 días</strong> o hasta que cierres sesión / revoques el dispositivo / borres tu cuenta).</li>
-      <li>Cookie de sesión de <code>/admin</code>: exclusivamente para el administrador autenticado mediante token CLI en la ruta <code>/admin</code>.</li>
+      <li>Conversaciones con Leia: <strong>30 días</strong> (prorrogables manualmente por el usuario antes de caducar).</li>
+      <li>Historial de búsquedas en cuenta: <strong>180 días</strong>.</li>
+      <li>Perfil de personalización, pestañas, marcadores, notas, subrayados y leyes seguidas: mientras tu cuenta permanezca activa o hasta que los elimines.</li>
+      <li>Sesiones: hasta que cierres sesión, las revoques desde «Cuenta» o caduquen automáticamente por inactividad (máximo 180 días).</li>
     </ul>
-    <p><strong>Base jurídica del tratamiento:</strong> ejecución del servicio solicitado / consentimiento al iniciar sesión con Telegram o activar notificaciones push (art. 6.1.a/b RGPD), e interés legítimo en la seguridad técnica y prevención de abuso de cuotas (art. 6.1.f RGPD).</p>
-    <p><strong>Conservación:</strong> los datos de usuario de Telegram, pestañas, marcadores y seguimientos se mantienen mientras la cuenta siga activa; las sesiones caducan automáticamente tras inactividad o revocación y se purgan periódicamente; los chats locales caducan a los 30 días salvo prórroga manual del usuario.</p>
   </section>
 
   <section class="articulo-card" id="derechos" style="margin-bottom:18px;">
     <h2 style="margin-top:0;">5. Tus derechos (RGPD / LOPDGDD)</h2>
     <p>Puedes ejercer tus derechos de <strong>acceso, rectificación, supresión, oposición, limitación del tratamiento y portabilidad</strong>:</p>
     <ul>
-      <li>Para ver tus dispositivos activos y <strong>cerrar otras sesiones</strong>: pulsa en <strong>«Cuenta»</strong> en la barra derecha.</li>
-      <li>Para datos locales del navegador (historial de chat, clave BYOK, pestañas, marcadores, favoritas, búsquedas): puedes borrarlos desde el botón inferior o desde los ajustes de tu navegador.</li>
-      <li>Para suprimir permanentemente <strong>todos tus datos en el servidor</strong> (<code>ai_users</code>, <code>ai_sessions</code>, <code>ai_session_meta</code>, <code>ai_usage</code>, <code>user_workspace_tabs</code>, <code>user_bookmarks</code> y <code>user_law_follows</code>) y en este navegador, usa el botón protegido con <strong>PIN enviado a tu Telegram</strong>:</li>
+      <li>Para revisar tus dispositivos activos y <strong>cerrar otras sesiones</strong>: pulsa en <strong>«Cuenta»</strong> en la barra lateral derecha.</li>
+      <li>Para exportar tus preferencias o datos de personalización: utiliza <strong>«Exportar perfil»</strong> en el pie de página.</li>
+      <li>Para borrar solo los datos guardados en este navegador: pulsa el botón correspondiente en el recuadro inferior.</li>
+      <li>Para suprimir permanentemente <strong>todos tus datos en la cuenta</strong> (perfil, personalización, historial de búsquedas, conversaciones con Leia, pestañas, marcadores, notas, subrayados, seguimientos y sesiones) y en este navegador, usa el botón protegido con <strong>PIN enviado a tu Telegram</strong>:</li>
     </ul>
     <div id="lex-privacy-delete-box" style="margin-top:12px;padding:14px;border:1px solid var(--danger,#dc2626);border-radius:10px;background:var(--danger-soft,#fef2f2);">
-      <div style="font-weight:700;margin-bottom:6px;">🗑️ Borrar todos mis datos (servidor y navegador)</div>
+      <div style="font-weight:700;margin-bottom:6px;">🗑️ Borrar todos mis datos (cuenta y navegador)</div>
       <div id="lex-del-status" style="font-size:0.84rem;margin-bottom:10px;color:var(--text,#0f172a);">
         Por seguridad, si tienes sesión con Telegram te enviaremos un <strong>PIN de 6 dígitos</strong> a tu Telegram antes de confirmar el borrado definitivo.
       </div>
@@ -108,15 +110,15 @@
 
   <section class="articulo-card" id="aviso-legal" style="margin-bottom:24px;">
     <h2 style="margin-top:0;">6. Aviso legal y exención de responsabilidad</h2>
-    <p><strong>Sin asesoramiento jurídico:</strong> todo el contenido de este sitio web —incluidos textos consolidados, concordancias automáticas, crónicas, sentencias, fechas de la «Máquina del Tiempo» y respuestas generadas por el asistente de inteligencia artificial— tiene carácter <strong>exclusivamente informativo, académico y divulgativo</strong>. En ningún caso constituye asesoramiento jurídico, dictamen legal ni sustituye el criterio de un abogado o profesional cualificado.</p>
-    <p><strong>Fuente oficial:</strong> los textos legislativos proceden de Datos Abiertos del BOE. Sin perjuicio del esfuerzo técnico de sincronización y consolidación, <strong>el único texto auténtico, oficial y jurídicamente vinculante</strong> es el publicado en el Boletín Oficial del Estado (<a href="https://www.boe.es" target="_blank" rel="noopener noreferrer">boe.es</a>).</p>
-    <p><strong>Limitación sobre inteligencia artificial:</strong> los modelos de IA (tanto en el modo Portal como en el modo BYOK) pueden producir errores, omisiones, interpretaciones inexactas, alucinaciones o citar normas derogadas o reformadas. Verifica siempre cualquier artículo, plazo, pena o cuantía antes de utilizarlo en un escrito, trámite, examen o decisión real.</p>
+    <p><strong>Sin asesoramiento jurídico:</strong> todo el contenido de este sitio web —incluidos textos consolidados, concordancias automáticas, crónicas, sentencias, fechas de la «Máquina del Tiempo» y respuestas generadas por Leia— tiene carácter <strong>exclusivamente informativo, académico y divulgativo</strong>. En ningún caso constituye asesoramiento jurídico, dictamen legal ni sustituye el criterio de un abogado o profesional cualificado.</p>
+    <p><strong>Fuente oficial:</strong> los textos legislativos proceden de fuentes públicas oficiales (Datos Abiertos del BOE). Sin perjuicio del esfuerzo técnico de actualización y consolidación, <strong>el único texto auténtico, oficial y jurídicamente vinculante</strong> es el publicado en el Boletín Oficial del Estado (<a href="https://www.boe.es" target="_blank" rel="noopener noreferrer">boe.es</a>).</p>
+    <p><strong>Limitación sobre inteligencia artificial:</strong> las respuestas generadas por IA (tanto con la capacidad del portal como con tu propia clave) pueden contener errores, omisiones, interpretaciones inexactas o citar normas derogadas o reformadas. Verifica siempre cualquier artículo, plazo, pena o cuantía antes de utilizarlo en un escrito, trámite, examen o decisión real.</p>
     <p><strong>Exención total de responsabilidad:</strong> el servicio se ofrece <em>«tal cual»</em> y <em>«según disponibilidad»</em>, sin garantías explícitas ni implícitas de exactitud, integridad, actualidad ni disponibilidad ininterrumpida. En la máxima medida permitida por la legislación aplicable, el titular y los mantenedores de esta plataforma <strong>no se hacen responsables en ningún caso</strong> de daños directos, indirectos, incidentales, consecuentes, pérdida de datos locales, sanciones, perjuicios profesionales o económicos derivados de:</p>
     <ul>
-      <li>El uso o la imposibilidad de uso del portal o del chat IA.</li>
+      <li>El uso o la imposibilidad de uso del portal o de Leia.</li>
       <li>Errores, desactualizaciones u omisiones en los textos consolidados, concordancias o respuestas generadas por IA.</li>
-      <li>Interrupciones, límites de cuota, cambios de políticas o fallos en servicios de terceros (BOE Datos Abiertos, Groq, Google Gemini, Telegram, Cloudflare, CDNs o el proveedor elegido en BYOK).</li>
-      <li>El uso indebido de claves de API propias o la introducción de datos personales reales de terceros por parte del usuario.</li>
+      <li>Interrupciones, límites de cuota, cambios de políticas o fallos en servicios de terceros necesarios para la plataforma.</li>
+      <li>El uso indebido de claves propias o la introducción de datos personales reales de terceros por parte del usuario.</li>
     </ul>
   </section>
 </article>

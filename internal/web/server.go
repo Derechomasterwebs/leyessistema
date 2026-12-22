@@ -225,6 +225,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/user/search-history", s.handleUserSearchHistoryGet)
 	mux.HandleFunc("POST /api/v1/user/search-history", s.handleUserSearchHistoryPost)
 	mux.HandleFunc("DELETE /api/v1/user/search-history", s.handleUserSearchHistoryDelete)
+	mux.HandleFunc("GET /api/v1/user/profile", s.handleUserProfileGet)
+	mux.HandleFunc("PUT /api/v1/user/profile", s.handleUserProfilePut)
 	mux.HandleFunc("POST /api/v1/pdf/jobs", s.handlePDFJobCreate)
 	mux.HandleFunc("GET /api/v1/pdf/jobs/{id}", s.handlePDFJobStatus)
 	mux.HandleFunc("GET /api/v1/pdf/jobs/{id}/download", s.handlePDFJobDownload)

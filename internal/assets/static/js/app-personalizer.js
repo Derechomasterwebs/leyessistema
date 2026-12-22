@@ -28,10 +28,47 @@
     return { version: 2, updatedAt: Date.now(), laws: {}, relatedLaws: {}, topics: {}, ambitos: {} };
   }
 
-  function saveProfile(p) {
+  let profileSyncTimer = null;
+  let profileHydratedFromServer = false;
+
+  function pushProfileToServer(p) {
+    if (profileSyncTimer) clearTimeout(profileSyncTimer);
+    profileSyncTimer = setTimeout(() => {
+      fetch("/api/v1/user/profile", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify(p),
+      }).catch(() => {});
+    }, 2000);
+  }
+
+  function hydrateProfileFromServer() {
+    if (profileHydratedFromServer) return;
+    profileHydratedFromServer = true;
+    fetch("/api/v1/user/profile", { credentials: "same-origin" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!data || !data.profile || typeof data.profile !== "object") return;
+        const remote = data.profile;
+        const local = loadProfile();
+        if ((remote.updatedAt || 0) >= (local.updatedAt || 0)) {
+          localStorage.setItem(PROFILE_KEY, JSON.stringify(remote));
+          hydratePersonalizedHome();
+        } else if (Object.keys(local.laws || {}).length > 0) {
+          pushProfileToServer(local);
+        }
+      })
+      .catch(() => {});
+  }
+
+  function saveProfile(p, skipSync = false) {
     p.updatedAt = Date.now();
     localStorage.setItem(PROFILE_KEY, JSON.stringify(p));
+    if (!skipSync) pushProfileToServer(p);
   }
+
+  hydrateProfileFromServer();
 
   function decayFactor(lastTs) {
     const days = Math.max(0, (Date.now() - (lastTs || Date.now())) / 86400000);
@@ -162,7 +199,21 @@
           alert("El archivo no es una copia válida del perfil jurídico.");
           return;
         }
-        if (data.profile) localStorage.setItem(PROFILE_KEY, JSON.stringify(data.profile));
+        if (data.profile) {
+          localStorage.setItem(PROFILE_KEY, JSON.stringify(data.profile));
+          fetch("/api/v1/user/profile", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            credentials: "same-origin",
+            body: JSON.stringify(data.profile),
+          }).catch(() => {}).finally(() => window.location.reload());
+          if (data.theme) localStorage.setItem("lex_theme", data.theme);
+          if (data.favorites) localStorage.setItem("lex_favorite_laws_v1", JSON.stringify(data.favorites));
+          if (Array.isArray(data.searchHistory)) {
+            localStorage.setItem("lex_search_history_v1", JSON.stringify(data.searchHistory.slice(0, 15)));
+          }
+          return;
+        }
         if (data.theme) localStorage.setItem("lex_theme", data.theme);
         if (data.favorites) localStorage.setItem("lex_favorite_laws_v1", JSON.stringify(data.favorites));
         if (Array.isArray(data.searchHistory)) {
@@ -181,7 +232,7 @@
     if (existing) existing.remove();
     const isApp = Boolean(window.LEX_PWA && window.LEX_PWA.isStandalone);
     const steps = [
-      { title: "Buscador FTS5 instantáneo", body: "Escribe siglas (cc, lpac, lgt), número/año (39/2015) o términos con o sin tildes. Pulsa '/' para enfocarlo." },
+      { title: "Buscador instantáneo", body: "Escribe siglas (cc, lpac, lgt), número/año (39/2015) o términos con o sin tildes. Pulsa '/' para enfocarlo." },
       { title: "Pestañas, marcadores y Leia a la derecha", body: "Trabaja con varias leyes a la vez desde la barra de pestañas, guarda marcadores internos (sin afectar tus favoritas offline) y abre a Leia, tu asistente jurídica, integrada en esa misma barra." },
       { title: "PDF editorial en cola y Telegram", body: "Al descargar un PDF verás su progreso (%) en tiempo real. Con cuenta Telegram puedes cerrarla y recibir el PDF o avisos de reformas directamente en tu chat." },
       { title: "Máquina del Tiempo y privacidad", body: "Elige una fecha del caso arriba para ver la redacción histórica vigente. " + (isApp ? "Puedes guardar leyes offline para leer sin conexión." : "Puedes sincronizar tus pestañas con Telegram o borrar todos tus datos con confirmación PIN desde Privacidad.") },

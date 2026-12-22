@@ -3,10 +3,10 @@
 <a href="/" class="toc-link active">Inicio y buscador</a>
 <a href="/novedades" class="toc-link">Novedades (últimos 30 días)</a>
 <a href="/tablon" class="toc-link">Tablón de cambios normativos</a>
-<div class="sidebar-section-title">Estado del índice</div>
+<div class="sidebar-section-title">Catálogo</div>
 <p style="font-size:0.82rem;color:var(--text-muted);margin:6px 0;">
-  <strong>{{.TotalNormas}}</strong> normas indexadas.<br>
-  Última sync: {{if .UltimaSync}}{{.UltimaSync}}{{else}}pendiente{{end}}
+  <strong>{{.TotalNormas}}</strong> normas disponibles.<br>
+  Actualizado: {{if .UltimaSync}}{{.UltimaSync}}{{else}}pendiente{{end}}
 </p>
 {{end}}
 
@@ -14,7 +14,7 @@
 <section class="norma-header">
   <h1 class="norma-title">Legislación Consolidada para Estudio y Práctica Jurídica</h1>
   <p style="margin:0 0 12px;color:var(--text-muted);font-size:0.95rem;">
-    Lectura SSR rápida por Títulos o texto íntegro deslizable, historial de versiones derogadas en cada precepto y máquina del tiempo por fecha del caso.
+    Lectura rápida por Títulos o texto íntegro, historial de versiones derogadas en cada precepto y máquina del tiempo por fecha del caso.
   </p>
   <div class="norma-toolbar">
     <span style="font-size:0.82rem;font-weight:600;color:var(--text-muted);">Ámbito de aplicación:</span>
@@ -28,7 +28,7 @@
 <div id="recent-searches-slot" style="margin-bottom:20px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;"></div>
 
 <section id="favorite-laws-section" hidden style="margin-bottom:32px;">
-  <h2>★ Mis Leyes Favoritas (Disponibles Offline)</h2>
+  <h2>★ Mis Leyes Favoritas (Guardadas para lectura sin conexión)</h2>
   <div id="favorite-laws-grid" class="grid-cards"></div>
 </section>
 
@@ -54,7 +54,7 @@
 </div>
 {{end}}
 
-<h2>Últimas normas actualizadas en el BOE</h2>
+<h2>Últimas normas actualizadas</h2>
 <div class="grid-cards">
   {{if .Recientes}}
     {{range .Recientes}}
@@ -74,7 +74,7 @@
     </a>
     {{end}}
   {{else}}
-    <p style="color:var(--text-muted);">Aún no hay normas sincronizadas para este filtro. Ejecuta <code>leyesserver sync</code> o inicia una sincronización desde <a href="/admin">/admin</a>.</p>
+    <p style="color:var(--text-muted);">No hay normas disponibles para este filtro.</p>
   {{end}}
 </div>
 {{end}}
