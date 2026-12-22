@@ -81,6 +81,7 @@
             <button type="button" class="art-btn btn-copy-cita" data-id-boe="{{$.Norma.IDBOE}}" data-norma-titulo="{{$.Norma.Titulo}}">Citar</button>
           {{end}}
           <button type="button" class="art-btn btn-copy-link" data-id-boe="{{$.Norma.IDBOE}}" data-bloque="{{.BloqueSlug}}" data-art="{{.Slug}}">Enlace</button>
+          <button type="button" class="art-btn btn-art-note" data-id-boe="{{$.Norma.IDBOE}}" data-art="{{.Slug}}" title="Añadir o ver nota privada de este artículo">✎ Nota</button>
         </div>
       </div>
 
@@ -91,6 +92,9 @@
       {{if .Historial}}
       <details class="historial-details">
         <summary>📜 Ver redacciones anteriores ({{len .Historial}})</summary>
+        <div style="margin:8px 0 4px;">
+          <button type="button" class="art-btn btn-diff-historial">⇄ Comparar cambios</button>
+        </div>
         <div class="historial-content">
           {{range .Historial}}
           <h4>{{.Header}}</h4>

@@ -637,6 +637,8 @@ func (s *Service) SendDeletePIN(ctx context.Context, telegramID int64, pin strin
 func (s *Service) DeleteUser(ctx context.Context, telegramID int64) error {
 	return s.db.WithWriteTx(ctx, func(tx *sql.Tx) error {
 		for _, q := range []string{
+			`DELETE FROM user_notes WHERE telegram_id = ?`,
+			`DELETE FROM user_highlights WHERE telegram_id = ?`,
 			`DELETE FROM user_workspace_tabs WHERE telegram_id = ?`,
 			`DELETE FROM user_bookmarks WHERE telegram_id = ?`,
 			`DELETE FROM user_law_follows WHERE telegram_id = ?`,

@@ -637,6 +637,9 @@
       if (window.LEX_AI && typeof window.LEX_AI.onNavigate === "function") {
         try { window.LEX_AI.onNavigate(); } catch {}
       }
+      if (window.LEX_STUDY && typeof window.LEX_STUDY.reinit === "function") {
+        try { window.LEX_STUDY.reinit(); } catch {}
+      }
       bindPrivacyDeleteBox();
       syncFollowButtonUI();
 
@@ -713,22 +716,44 @@
     });
   }
 
+  let activeBmFolder = "__ALL__";
   function renderBookmarksPopover() {
     const meta = currentPageMeta();
-    const listHtml = state.bookmarks.length
-      ? state.bookmarks.map((b) => `
+    const folders = [...new Set(state.bookmarks.map((b) => String(b.folder || "").trim()).filter(Boolean))].sort();
+    const hasUnfoldered = state.bookmarks.some((b) => !String(b.folder || "").trim());
+    if (activeBmFolder !== "__ALL__" && activeBmFolder !== "__NONE__" && !folders.includes(activeBmFolder)) {
+      activeBmFolder = "__ALL__";
+    }
+    const filtered = state.bookmarks.filter((b) => {
+      const f = String(b.folder || "").trim();
+      if (activeBmFolder === "__ALL__") return true;
+      if (activeBmFolder === "__NONE__") return f === "";
+      return f === activeBmFolder;
+    });
+    const pillsHtml = (folders.length || hasUnfoldered) && state.bookmarks.length
+      ? `<div class="lex-bm-folders">
+          <button type="button" class="lex-folder-pill ${activeBmFolder === "__ALL__" ? "active" : ""}" data-bm-filter="__ALL__">Todas (${state.bookmarks.length})</button>
+          ${hasUnfoldered ? `<button type="button" class="lex-folder-pill ${activeBmFolder === "__NONE__" ? "active" : ""}" data-bm-filter="__NONE__">Sin carpeta</button>` : ""}
+          ${folders.map((f) => `<button type="button" class="lex-folder-pill ${activeBmFolder === f ? "active" : ""}" data-bm-filter="${esc(f)}">📁 ${esc(f)}</button>`).join("")}
+        </div>`
+      : "";
+    const datalistOpts = folders.map((f) => `<option value="${esc(f)}"></option>`).join("");
+
+    const listHtml = filtered.length
+      ? filtered.map((b) => `
         <div class="lex-bm-item">
           <a href="${esc(safeRelUrl(b.url))}" class="lex-bm-title" data-bm-go="${esc(safeRelUrl(b.url))}">${esc(b.title || b.idBoe || b.url)}</a>
           ${b.note ? `<div style="font-size:0.74rem;color:var(--text-muted);">${esc(b.note)}</div>` : ""}
           <div class="lex-bm-meta">
-            <span>${esc(b.idBoe || "Página")}${b.fecha ? " · " + esc(b.fecha) : ""}</span>
+            <span>${b.folder ? `📁 ${esc(b.folder)} · ` : ""}${esc(b.idBoe || "Página")}${b.fecha ? " · " + esc(b.fecha) : ""}</span>
             <span class="lex-bm-actions">
-              <button type="button" class="art-btn" data-bm-newtab="${esc(safeRelUrl(b.url))}" data-bm-title="${esc(b.title)}">↗ Pestaña</button>
+              <button type="button" class="art-btn" data-bm-move="${esc(b.id)}" title="Mover a otra carpeta">📁</button>
+              <button type="button" class="art-btn" data-bm-newtab="${esc(safeRelUrl(b.url))}" data-bm-title="${esc(b.title)}">↗</button>
               <button type="button" class="art-btn" data-bm-del="${esc(b.id)}">🗑</button>
             </span>
           </div>
         </div>`).join("")
-      : `<div style="font-size:0.8rem;color:var(--text-muted);text-align:center;padding:12px;">Aún no tienes marcadores internos. Guarda aquí leyes o artículos concretos sin afectar tus favoritas offline.</div>`;
+      : `<div style="font-size:0.8rem;color:var(--text-muted);text-align:center;padding:12px;">No hay marcadores en esta vista.</div>`;
 
     popover.innerHTML = `
       <div class="lex-popover-head">
@@ -738,9 +763,12 @@
       <div class="lex-popover-body">
         <form class="lex-bm-form" id="lex-bm-add-form">
           <div style="font-size:0.74rem;color:var(--text-muted);">Guardar vista actual: <strong>${esc(meta.title)}</strong></div>
+          <input type="text" id="lex-bm-folder" list="lex-bm-folder-list" placeholder="Carpeta opcional (ej. Civil, Oposición)" maxlength="60" value="${activeBmFolder !== "__ALL__" && activeBmFolder !== "__NONE__" ? esc(activeBmFolder) : ""}">
+          <datalist id="lex-bm-folder-list">${datalistOpts}</datalist>
           <input type="text" id="lex-bm-note" placeholder="Nota o etiqueta opcional (ej. plazo recurso)" maxlength="200">
           <button type="submit" class="nav-pill active" style="width:100%;justify-content:center;">+ Añadir marcador</button>
         </form>
+        ${pillsHtml}
         <div style="font-size:0.7rem;color:var(--text-muted);">
           ${isLoggedIn() ? "☁️ Sincronizado con tu cuenta Telegram" : "💾 Guardado local (inicia sesión en Cuenta para sincronizar)"}
         </div>
@@ -748,10 +776,17 @@
       </div>`;
 
     popover.querySelector("#lex-pop-close").onclick = closePopover;
+    popover.querySelectorAll("[data-bm-filter]").forEach((p) => {
+      p.onclick = () => {
+        activeBmFolder = p.dataset.bmFilter;
+        renderBookmarksPopover();
+      };
+    });
     popover.querySelector("#lex-bm-add-form").onsubmit = async (e) => {
       e.preventDefault();
       const note = (popover.querySelector("#lex-bm-note").value || "").trim();
-      const bm = { id: genId(), ...meta, note, folder: "", createdAt: new Date().toISOString() };
+      const folder = (popover.querySelector("#lex-bm-folder").value || "").trim().slice(0, 60);
+      const bm = { id: genId(), ...meta, note, folder, createdAt: new Date().toISOString() };
       state.bookmarks.unshift(bm);
       state.bookmarks = state.bookmarks.slice(0, MAX_BMS);
       saveLocalBookmarks();
@@ -765,6 +800,25 @@
       }
       renderBookmarksPopover();
     };
+    popover.querySelectorAll("[data-bm-move]").forEach((btn) => {
+      btn.onclick = () => {
+        const bm = state.bookmarks.find((x) => x.id === btn.dataset.bmMove);
+        if (!bm) return;
+        const nextFolder = prompt("Mover marcador a carpeta (vacío = Sin carpeta):", bm.folder || "");
+        if (nextFolder === null) return;
+        bm.folder = nextFolder.trim().slice(0, 60);
+        saveLocalBookmarks();
+        if (isLoggedIn()) {
+          fetch("/api/v1/user/bookmarks", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "same-origin",
+            body: JSON.stringify(bm),
+          }).catch(() => {});
+        }
+        renderBookmarksPopover();
+      };
+    });
     popover.querySelectorAll("[data-bm-go]").forEach((a) => {
       a.onclick = (e) => {
         e.preventDefault();
@@ -1149,8 +1203,8 @@
 
   function wipeLocalBrowserData() {
     const keys = [
-      TABS_KEY, BM_KEY, "lex_favorite_laws_v1", "lex_search_history_v1",
-      "lex_user_profile_v2", "lex_ai_chats_v1", "lex_ai_byok_v1",
+      TABS_KEY, BM_KEY, "lex_notes_v1", "lex_highlights_v1", "lex_favorite_laws_v1",
+      "lex_search_history_v1", "lex_user_profile_v2", "lex_ai_chats_v1", "lex_ai_byok_v1",
     ];
     keys.forEach((k) => { try { localStorage.removeItem(k); } catch {} });
     try { sessionStorage.clear(); } catch {}
