@@ -555,6 +555,21 @@
     window.addEventListener("popstate", () => {
       navigateInPlace(window.location.pathname + window.location.search + window.location.hash, { push: false });
     });
+
+    // Lightweight anti-drift safeguards: refresh synced state when returning to the tab (45s cooldown)
+    // and drop in-memory HTML cache when coming back online.
+    let lastVisSyncMs = 0;
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState !== "visible" || !isLoggedIn()) return;
+      const now = Date.now();
+      if (now - lastVisSyncMs < 45000) return;
+      lastVisSyncMs = now;
+      pullAndMergeServerData();
+    });
+    window.addEventListener("online", () => {
+      navCache.clear();
+      if (isLoggedIn()) pullAndMergeServerData();
+    });
   }
 
   /* ---------- Right-click Context Menu for Internal Links ---------- */

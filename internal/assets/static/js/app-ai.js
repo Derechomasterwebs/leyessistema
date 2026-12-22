@@ -78,9 +78,15 @@
     }
   }
 
+  let serverTimeOffsetMs = 0;
+  function serverNow() {
+    return Date.now() + serverTimeOffsetMs;
+  }
+
   function daysLeft(chat) {
-    const exp = chat.expiresAt || (Date.now() + THIRTY_DAYS_MS);
-    return Math.max(0, Math.ceil((exp - Date.now()) / (24 * 60 * 60 * 1000)));
+    const now = serverNow();
+    const exp = chat.expiresAt || (now + THIRTY_DAYS_MS);
+    return Math.max(0, Math.ceil((exp - now) / (24 * 60 * 60 * 1000)));
   }
 
   function getActiveChat(create = false) {
@@ -364,16 +370,25 @@
   fab.setAttribute("aria-label", "Abrir asistente jurídico IA");
   fab.innerHTML = `<span>✨</span><span>Asistente IA</span>`;
 
+  const AI_SVG = {
+    scale: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18M5 7h14M5 7l-2.5 6h5L5 7zm14 0l-2.5 6h5L19 7zM8 21h8"/></svg>`,
+    history: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></svg>`,
+    settings: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
+    expand: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>`,
+    close: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>`,
+    clip: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>`,
+  };
+
   const panel = document.createElement("aside");
   panel.id = "ai-panel";
   panel.setAttribute("aria-label", "Asistente jurídico IA");
   panel.innerHTML = `
     <div class="ai-header">
-      <div class="ai-title">⚖️ Asistente IA <span class="ai-badge" id="ai-status-badge">BOE</span></div>
-      <button type="button" class="ai-icon-btn" id="ai-btn-history" title="Historial (30 días prorrogables)">🗂️</button>
-      <button type="button" class="ai-icon-btn" id="ai-btn-settings" title="Configuración API / Privacidad">⚙️</button>
-      <button type="button" class="ai-icon-btn" id="ai-btn-expand" title="Ampliar o reducir">⛶</button>
-      <button type="button" class="ai-icon-btn" id="ai-btn-close" title="Cerrar">✕</button>
+      <div class="ai-title"><span class="ai-title-icon">${AI_SVG.scale}</span><span>Asistente IA</span><span class="ai-badge" id="ai-status-badge">BOE</span></div>
+      <button type="button" class="ai-icon-btn" id="ai-btn-history" title="Historial (30 días, prorrogables en los últimos 10)" aria-label="Historial">${AI_SVG.history}</button>
+      <button type="button" class="ai-icon-btn" id="ai-btn-settings" title="Configuración API / Privacidad" aria-label="Configuración">${AI_SVG.settings}</button>
+      <button type="button" class="ai-icon-btn" id="ai-btn-expand" title="Ampliar o reducir" aria-label="Ampliar">${AI_SVG.expand}</button>
+      <button type="button" class="ai-icon-btn" id="ai-btn-close" title="Cerrar" aria-label="Cerrar">${AI_SVG.close}</button>
     </div>
     <div class="ai-subbar">
       <div class="ai-mode-tabs">
@@ -381,32 +396,32 @@
         <button type="button" class="ai-mode-tab" data-src="byok">Mi API</button>
       </div>
       <select id="ai-profile-select" title="Perfil de respuesta">
-        <option value="fast">⚡ Rápido</option>
-        <option value="deep">🧠 Profundo</option>
-        <option value="redactor">📝 Redactor</option>
+        <option value="fast">Rápido</option>
+        <option value="deep">Profundo</option>
+        <option value="redactor">Redactor</option>
       </select>
       <span class="ai-quota" id="ai-quota-label"></span>
     </div>
     <div class="ai-body">
       <div class="ai-history" id="ai-history">
-        <button type="button" class="ai-icon-btn active" id="ai-btn-new-chat">+ Nueva consulta</button>
-        <input type="search" id="ai-history-search" placeholder="Filtrar historial..." style="padding:5px 7px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);font-size:0.76rem;">
+        <button type="button" class="ai-icon-btn active ai-new-chat-btn" id="ai-btn-new-chat">+ Nueva consulta</button>
+        <input type="search" id="ai-history-search" placeholder="Filtrar historial..." class="ai-history-search">
         <div class="ai-history-list" id="ai-history-list"></div>
       </div>
       <div class="ai-main" id="ai-main">
-        <div class="ai-drop-overlay" id="ai-drop-overlay">📎 Suelta aquí imágenes, PDFs o texto</div>
+        <div class="ai-drop-overlay" id="ai-drop-overlay">Suelta aquí imágenes, PDFs o texto</div>
         <div class="ai-messages" id="ai-messages"></div>
         <div class="ai-input-wrap">
           <div id="ai-ctx-row"></div>
           <div class="ai-att-bar" id="ai-att-bar" style="display:none;"></div>
           <div class="ai-input-row">
             <input type="file" id="ai-file-input" multiple accept="image/*,.pdf,.txt,.md,.csv,.json,.xml,.log" hidden>
-            <button type="button" class="ai-icon-btn" id="ai-btn-attach" title="Adjuntar PDF, imagen o texto">📎</button>
-            <textarea id="ai-input" rows="1" placeholder="Pregunta sobre esta ley, cita un artículo (ej. 138 cp) o adjunta un PDF..."></textarea>
+            <button type="button" class="ai-attach-btn" id="ai-btn-attach" title="Adjuntar PDF, imagen o texto" aria-label="Adjuntar archivo">${AI_SVG.clip}</button>
+            <textarea id="ai-input" rows="1" placeholder="Pregunta sobre esta ley o cita un artículo (ej. 138 cp)…"></textarea>
             <button type="button" class="ai-send-btn" id="ai-btn-send">Enviar</button>
           </div>
           <div class="ai-foot-note">
-            <span>Historial local: 30 días prorrogables</span>
+            <span id="ai-sync-note">Historial local: 30 días prorrogables</span>
             <span>Verifica siempre en el BOE</span>
           </div>
         </div>
@@ -420,14 +435,156 @@
 
   const $ = (id) => document.getElementById(id);
 
+  function isCloudSynced() {
+    return !!(state.me && state.me.user && state.me.status !== "guest");
+  }
+
+  function updateSyncFootNote() {
+    const el = $("ai-sync-note");
+    if (!el) return;
+    el.textContent = isCloudSynced()
+      ? "Nube: 30 días (prorrogable últimos 10 d)"
+      : "Historial local: 30 días prorrogables";
+  }
+
+  let pendingPollTimer = null;
+  let pendingPollAttempts = 0;
+  let lastChatsEtag = "";
+  let lastAiVisSyncMs = 0;
+  const MAX_PENDING_POLLS = 30;
+
+  function schedulePendingPoll() {
+    clearTimeout(pendingPollTimer);
+    if (!isCloudSynced() || !state.chats.some((c) => c.pending)) {
+      pendingPollAttempts = 0;
+      return;
+    }
+    if (pendingPollAttempts >= MAX_PENDING_POLLS) return;
+    const delay = pendingPollAttempts < 4 ? 2500 : pendingPollAttempts < 10 ? 4000 : 6000;
+    pendingPollAttempts++;
+    pendingPollTimer = setTimeout(async () => {
+      if (document.visibilityState === "hidden") {
+        schedulePendingPoll();
+        return;
+      }
+      await syncChatsFromServer(true);
+    }, delay);
+  }
+
+  async function pushChatToServer(chat) {
+    if (!isCloudSynced() || !chat || !chat.id || chat.pending) return;
+    try {
+      const r = await fetch(`/api/v1/user/ai-chats/${encodeURIComponent(chat.id)}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          title: chat.title || "Consulta",
+          summary: chat.summary || "",
+          summarizedCount: chat.summarizedCount || 0,
+          messages: Array.isArray(chat.messages) ? chat.messages : [],
+          createdAt: chat.createdAt || Date.now(),
+          updatedAt: chat.updatedAt || Date.now(),
+          expiresAt: chat.expiresAt || (Date.now() + THIRTY_DAYS_MS),
+        }),
+      });
+      if (r.status === 409) {
+        // Server has a newer revision or active generation; pull authoritative state.
+        lastChatsEtag = "";
+        await syncChatsFromServer(true);
+        return;
+      }
+      if (r.ok) {
+        lastChatsEtag = "";
+        const d = await r.json().catch(() => ({}));
+        if (d.expiresAt) {
+          chat.expiresAt = d.expiresAt;
+          saveChats();
+        }
+      }
+    } catch {}
+  }
+
+  async function deleteChatFromServer(id) {
+    if (!isCloudSynced() || !id) return;
+    lastChatsEtag = "";
+    fetch(`/api/v1/user/ai-chats/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      credentials: "same-origin",
+    }).catch(() => {});
+  }
+
+  async function syncChatsFromServer(isPoll = false) {
+    if (!isCloudSynced()) return;
+    try {
+      const headers = {};
+      if (lastChatsEtag) headers["If-None-Match"] = lastChatsEtag;
+      const r = await fetch("/api/v1/user/ai-chats", { credentials: "same-origin", headers });
+      if (r.status === 304) {
+        schedulePendingPoll();
+        return;
+      }
+      if (!r.ok) return;
+      const etag = r.headers.get("ETag");
+      if (etag) lastChatsEtag = etag;
+      const d = await r.json();
+      if (typeof d.serverTimeMs === "number" && d.serverTimeMs > 0) {
+        serverTimeOffsetMs = d.serverTimeMs - Date.now();
+      }
+      const serverChats = Array.isArray(d.chats) ? d.chats : [];
+      const byId = new Map();
+      for (const sc of serverChats) {
+        byId.set(sc.id, sc);
+      }
+      if (!isPoll) {
+        // Upload any local-only chats that haven't expired yet.
+        const now = serverNow();
+        for (const lc of state.chats) {
+          if (!lc || !lc.id || (lc.expiresAt && lc.expiresAt <= now)) continue;
+          const sc = byId.get(lc.id);
+          if (!sc) {
+            if (Array.isArray(lc.messages) && lc.messages.length > 0) {
+              byId.set(lc.id, lc);
+              pushChatToServer(lc);
+            }
+          } else if (!sc.pending && (lc.updatedAt || 0) > (sc.updatedAt || 0) && (lc.messages?.length || 0) >= (sc.messages?.length || 0)) {
+            byId.set(lc.id, lc);
+            pushChatToServer(lc);
+          }
+        }
+      }
+      const merged = [...byId.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      state.chats = merged;
+      if (state.activeChatId && !merged.some((c) => c.id === state.activeChatId)) {
+        state.activeChatId = merged[0]?.id || null;
+      }
+      saveChats();
+      renderHistory();
+      if (!state.generating) renderMessages();
+      schedulePendingPoll();
+    } catch {}
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible" || !state.open || !isCloudSynced()) return;
+    const now = Date.now();
+    if (now - lastAiVisSyncMs < 20000) return;
+    lastAiVisSyncMs = now;
+    syncChatsFromServer(true);
+  });
+
   /* ---------- API Helpers ---------- */
   async function fetchMe() {
     try {
       const r = await fetch("/api/v1/ai/me", { credentials: "same-origin" });
       if (r.ok) state.me = await r.json();
     } catch {}
+    updateSyncFootNote();
     renderSubbar();
     renderMessages();
+    if (isCloudSynced()) {
+      await syncChatsFromServer(false);
+    }
   }
 
   function renderSubbar() {
@@ -477,6 +634,10 @@
     }
     list.innerHTML = items.map((c) => {
       const left = daysLeft(c);
+      const canExtend = left <= 10;
+      const extBtn = canExtend
+        ? `<button type="button" class="ai-mini-btn" data-ext="${esc(c.id)}" title="Prorrogar 30 días más">+30d</button>`
+        : `<button type="button" class="ai-mini-btn" disabled title="Prorrogable cuando falten 10 días o menos" style="opacity:0.42;cursor:not-allowed;">+30d</button>`;
       return `
         <div class="ai-history-item ${c.id === state.activeChatId ? "active" : ""}" data-cid="${esc(c.id)}">
           <div class="ai-history-item-top">
@@ -484,9 +645,9 @@
             <button type="button" class="ai-mini-btn danger" data-del="${esc(c.id)}" title="Eliminar">✕</button>
           </div>
           <div class="ai-history-item-meta">
-            <span>⏳ ${left}d</span>
+            <span>${c.pending ? "Generando…" : `${left}d`}</span>
             <span style="display:flex;gap:3px;">
-              <button type="button" class="ai-mini-btn" data-ext="${esc(c.id)}" title="Prorrogar 30 días más">+30d</button>
+              ${extBtn}
               <button type="button" class="ai-mini-btn" data-exp="${esc(c.id)}" title="Exportar Markdown">↓</button>
             </span>
           </div>
@@ -511,19 +672,34 @@
         state.chats = state.chats.filter((c) => c.id !== id);
         if (state.activeChatId === id) state.activeChatId = state.chats[0]?.id || null;
         saveChats();
+        deleteChatFromServer(id);
         renderHistory();
         renderMessages();
       });
     });
     list.querySelectorAll("[data-ext]").forEach((btn) => {
-      btn.addEventListener("click", (e) => {
+      btn.addEventListener("click", async (e) => {
         e.stopPropagation();
         const c = state.chats.find((x) => x.id === btn.dataset.ext);
-        if (c) {
-          c.expiresAt = Math.max(Date.now(), c.expiresAt || Date.now()) + THIRTY_DAYS_MS;
-          saveChats();
-          renderHistory();
+        if (!c || daysLeft(c) > 10) return;
+        if (isCloudSynced()) {
+          try {
+            const r = await fetch(`/api/v1/user/ai-chats/${encodeURIComponent(c.id)}/extend`, {
+              method: "POST",
+              credentials: "same-origin",
+            });
+            const d = await r.json().catch(() => ({}));
+            if (r.ok && d.expiresAt) {
+              c.expiresAt = d.expiresAt;
+              saveChats();
+              renderHistory();
+              return;
+            }
+          } catch {}
         }
+        c.expiresAt = Math.max(Date.now(), c.expiresAt || Date.now()) + THIRTY_DAYS_MS;
+        saveChats();
+        renderHistory();
       });
     });
     list.querySelectorAll("[data-exp]").forEach((btn) => {
@@ -757,6 +933,17 @@
       el.appendChild(actions);
       box.appendChild(el);
     });
+    if (chat.pending) {
+      const pend = document.createElement("div");
+      pend.className = "ai-msg assistant";
+      pend.innerHTML = `<div class="ai-msg-bubble"><em>El servidor sigue redactando tu respuesta… aparecerá aquí en cuanto termine.</em></div>`;
+      box.appendChild(pend);
+    } else if (chat.pendingError) {
+      const errEl = document.createElement("div");
+      errEl.className = "ai-msg assistant";
+      errEl.innerHTML = `<div class="ai-msg-bubble" style="color:var(--danger);"><strong>Error:</strong> ${esc(chat.pendingError)}</div>`;
+      box.appendChild(errEl);
+    }
     box.scrollTop = box.scrollHeight;
   }
 
@@ -1123,6 +1310,9 @@
           headers: { "Content-Type": "application/json" },
           credentials: "same-origin",
           body: JSON.stringify({
+            chatId: chat.id,
+            chatTitle: chat.title || "Consulta",
+            summarizedCount,
             message: text,
             history: historySnapshot,
             summary: prevSummary,
@@ -1150,6 +1340,8 @@
         chat.summarizedCount = summarizedCount + Math.max(0, historySnapshot.length - kept);
       }
 
+      chat.pending = false;
+      chat.pendingError = "";
       chat.messages.push({
         role: "assistant",
         content: result.reply,
@@ -1158,6 +1350,9 @@
       });
       chat.updatedAt = Date.now();
       saveChats();
+      if (state.sourceMode !== "portal" && isCloudSynced()) {
+        pushChatToServer(chat);
+      }
       renderMessages();
     } catch (err) {
       if (err && err.name === "AbortError") {
@@ -1221,10 +1416,14 @@
   aiMain.addEventListener("drop", (e) => { e.preventDefault(); dropOv.classList.remove("active"); addFiles(e.dataTransfer?.files); });
 
   const inputEl = $("ai-input");
-  inputEl.addEventListener("input", () => {
+  const syncInputHeight = () => {
     inputEl.style.height = "auto";
-    inputEl.style.height = Math.min(inputEl.scrollHeight, 120) + "px";
-  });
+    const h = Math.min(inputEl.scrollHeight, 120);
+    inputEl.style.height = (inputEl.value ? h : 38) + "px";
+    inputEl.style.overflowY = inputEl.scrollHeight > 120 ? "auto" : "hidden";
+  };
+  inputEl.addEventListener("input", syncInputHeight);
+  syncInputHeight();
   inputEl.addEventListener("paste", (e) => {
     const imgs = Array.from(e.clipboardData?.items || [])
       .filter((it) => it.kind === "file" && /^image\//i.test(it.type))
@@ -1247,7 +1446,7 @@
     const atts = [...state.attachments];
     if (!txt && !atts.length) return;
     inputEl.value = "";
-    inputEl.style.height = "auto";
+    syncInputHeight();
     state.attachments = [];
     renderAttBar();
     sendMessage(txt || "Analiza los archivos adjuntos.", atts);

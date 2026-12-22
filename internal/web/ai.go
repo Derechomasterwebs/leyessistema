@@ -233,11 +233,19 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req ai.ChatRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 12<<20)).Decode(&req); err != nil {
+	var reqWrap struct {
+		ai.ChatRequest
+		ChatID          string `json:"chatId"`
+		ChatTitle       string `json:"chatTitle"`
+		SummarizedCount int    `json:"summarizedCount"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 12<<20)).Decode(&reqWrap); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Solicitud inválida o demasiado grande."})
 		return
 	}
+	req := reqWrap.ChatRequest
+	chatID := strings.TrimSpace(reqWrap.ChatID)
+	persistChat := chatID != "" && rxAIChatID.MatchString(chatID)
 
 	used, limit, qErr := s.tg.CheckAndConsumeQuota(r.Context(), u)
 	if qErr != nil {
@@ -245,10 +253,54 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, err := s.ai.Chat(r.Context(), req)
+	if persistChat {
+		histMaps := make([]map[string]any, 0, len(req.History))
+		for _, m := range req.History {
+			histMaps = append(histMaps, map[string]any{"role": m.Role, "content": m.Content})
+		}
+		attMeta := make([]map[string]string, 0, len(req.Attachments))
+		for _, a := range req.Attachments {
+			attMeta = append(attMeta, map[string]string{"name": a.Name, "kind": a.Kind})
+		}
+		userMsg := map[string]any{"role": "user", "content": req.Message}
+		if len(attMeta) > 0 {
+			userMsg["attachments"] = attMeta
+		}
+		s.persistAIChatPending(r.Context(), u.TelegramID, chatID, reqWrap.ChatTitle, req.Summary, reqWrap.SummarizedCount, histMaps, userMsg)
+	}
+
+	// Detach from request cancelation so closing the browser mid-generation still completes and saves the reply.
+	aiCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*time.Minute)
+	defer cancel()
+
+	res, err := s.ai.Chat(aiCtx, req)
 	if err != nil {
+		if persistChat {
+			saveCtx, saveCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			s.persistAIChatError(saveCtx, u.TelegramID, chatID, err.Error())
+			saveCancel()
+		}
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
+	}
+
+	if persistChat {
+		assistantMsg := map[string]any{
+			"role":    "assistant",
+			"content": res.Reply,
+			"traces":  res.Traces,
+			"sources": res.Sources,
+		}
+		newCount := reqWrap.SummarizedCount
+		if res.Summarized && res.Summary != "" {
+			dropped := len(req.History) - res.KeptRecent
+			if dropped > 0 {
+				newCount += dropped
+			}
+		}
+		saveCtx, saveCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		s.persistAIChatResult(saveCtx, u.TelegramID, chatID, assistantMsg, res.Summary, newCount, res.Summarized && res.Summary != "")
+		saveCancel()
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
