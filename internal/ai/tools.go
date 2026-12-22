@@ -872,6 +872,13 @@ func (t *Tools) readArticlesStructured(ctx context.Context, ley string, articulo
 		}
 		fmt.Fprintf(&sb, "%s\n", truncateRunes(strings.TrimSpace(texto), perArtMax))
 
+		// Mini-grafo normativo automático (vLex/Tirant style): hasta 4 concordancias directas al leer 1–3 artículos.
+		if len(articulos) <= 3 {
+			if hint := t.inlineConcordanciasHint(ctx, idBoe, "art-"+num); hint != "" {
+				fmt.Fprintf(&sb, "Concordancias: %s\n", hint)
+			}
+		}
+
 		if incluirHistorial && tieneHist == 1 {
 			rows, hErr := t.db.SQL().QueryContext(ctx,
 				`SELECT vigente_desde, vigente_hasta, nota_mod, markdown
@@ -1197,3 +1204,38 @@ func uniqueStrings(in []string) []string {
 	}
 	return out
 }
+
+// inlineConcordanciasHint returns up to 4 compact cross-references for an article so Leia
+// sees immediate normative links across laws without needing an extra tool round-trip.
+func (t *Tools) inlineConcordanciasHint(ctx context.Context, idBoe, artSlug string) string {
+	if t.db == nil || t.db.SQL() == nil || idBoe == "" || artSlug == "" {
+		return ""
+	}
+	slug := normalizeArtSlug(artSlug)
+	rows, err := t.db.SQL().QueryContext(ctx,
+		`SELECT destino_id_boe, destino_art_slug
+		 FROM remisiones_articulos
+		 WHERE origen_id_boe = ? AND origen_art_slug = ? AND destino_id_boe <> ''
+		 LIMIT 4`, idBoe, slug)
+	if err != nil {
+		return ""
+	}
+	defer rows.Close()
+	var refs []string
+	seen := map[string]bool{}
+	for rows.Next() {
+		var dBOE, dArt string
+		if rows.Scan(&dBOE, &dArt) == nil && dBOE != "" {
+			label := dBOE
+			if dArt != "" {
+				label += " · " + strings.TrimPrefix(dArt, "art-")
+			}
+			if !seen[label] {
+				seen[label] = true
+				refs = append(refs, label)
+			}
+		}
+	}
+	return strings.Join(refs, "; ")
+}
+

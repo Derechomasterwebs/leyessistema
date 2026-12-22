@@ -243,8 +243,8 @@ func VerifyCitations(ctx context.Context, database *db.DB, reply string, sources
 		exists := verifyLinkInDB(ctx, database, rawURL)
 		checkCache[normURL] = exists
 		if exists {
-			verified++
-			return full
+			unverified++
+			return full + " *(no consultado en este turno)*"
 		}
 		unverified++
 		return label + " *(cita no verificada)*"

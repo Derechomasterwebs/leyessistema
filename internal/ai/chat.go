@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/Derechomasterwebs/leyessistema/internal/config"
@@ -126,7 +127,7 @@ REGLAS DE EXACTITUD:
 	case "redactor":
 		base += "\n\nMODO REDACTOR PROCESAL: Redacta directamente el escrito procesal o cláusula solicitada con técnica forense española (AL JUZGADO/SALA, Encabezamiento, HECHOS, FUNDAMENTOS DE DERECHO con enlaces verificados, SUPLICO y OTROSÍ DIGO)."
 	case "deep":
-		base += "\n\nMODO ANÁLISIS PROFUNDO: Investiga en varios pasos antes de concluir: (1) localiza las normas/preceptos aplicables (reformulando la búsqueda si hay pocos resultados), (2) lee el texto completo de los artículos clave, (3) comprueba concordancias e historial (incluir_historial: true si procede) y (4) busca jurisprudencia/sentencias relacionadas y excepciones procesales."
+		base += "\n\nMODO ANÁLISIS PROFUNDO: Investiga en varios pasos antes de concluir: (1) localiza las normas/preceptos aplicables (reformulando la búsqueda si hay pocos resultados), (2) lee el texto completo de los artículos clave, (3) comprueba concordancias e historial (incluir_historial: true si procede) y (4) busca jurisprudencia/sentencias relacionadas y excepciones procesales. Cuando concurran varias normas, supuestos o plazos, incluye una tabla breve con columnas: | Norma y artículo | Vigencia | Regla clave | Plazo / Efecto |."
 	default:
 		if intent == "direct" {
 			base += "\n\nLa consulta pide un precepto ya precargado en el contexto: responde de forma clara, exacta y concisa sin llamadas innecesarias."
@@ -324,6 +325,15 @@ func (s *Service) ChatStream(ctx context.Context, req ChatRequest, emit func(Str
 		if concTxt != "" && !strings.HasPrefix(concTxt, "ERROR:") && len(concRefs) > 0 {
 			contextBlocks = append(contextBlocks, concTxt)
 			addSources(concRefs)
+		}
+	}
+
+	// 2c. Proactive Time Machine hint when the user mentions a historical case year (e.g. "en 2019")
+	// without having set a Time Machine date in the UI. Ignores law numbers like "39/2015".
+	if fallbackDate == "" {
+		if yr := detectHistoricalCaseYear(msgText); yr != "" {
+			contextBlocks = append(contextBlocks,
+				fmt.Sprintf("AVISO TEMPORAL: la consulta menciona el año %s y no hay fecha activa en la Máquina del Tiempo. Si el caso se rige por normativa vigente en ese año, utiliza incluir_historial: true y advierte al usuario si hubo reformas posteriores.", yr))
 		}
 	}
 
@@ -560,3 +570,16 @@ func canonicalToolCallKey(name, rawArgs string) string {
 	}
 	return n + ":" + trimmed
 }
+
+var rxCaseYear = regexp.MustCompile(`\b(?:en|desde|de|del|año|ano|el|hasta|hacia|entre)\s+(19[89]\d|20[0-2]\d)\b`)
+
+// detectHistoricalCaseYear returns a standalone historical year referenced in prose
+// (e.g. "contrato de 2019", "despido en 2021") while skipping law numbers like "39/2015".
+func detectHistoricalCaseYear(msg string) string {
+	m := rxCaseYear.FindStringSubmatch(strings.ToLower(msg))
+	if len(m) >= 2 && m[1] < "2026" {
+		return m[1]
+	}
+	return ""
+}
+
