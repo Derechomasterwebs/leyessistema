@@ -540,7 +540,7 @@
           <div class="ai-input-row">
             <input type="file" id="ai-file-input" multiple accept="image/*,.pdf,.txt,.md,.csv,.json,.xml,.html,.log" hidden>
             <button type="button" class="ai-attach-btn" id="ai-btn-attach" title="Adjuntar PDF, imagen o texto (se compacta automáticamente)" aria-label="Adjuntar archivo">${AI_SVG.clip}</button>
-            <textarea id="ai-input" rows="1" placeholder="Pregunta sobre esta ley o cita un artículo (ej. 138 cp)…"></textarea>
+            <textarea id="ai-input" rows="1" placeholder="Pregunta o cita un art. (ej. 138 cp)…"></textarea>
             <button type="button" class="ai-send-btn" id="ai-btn-send">Enviar</button>
           </div>
           <div class="ai-foot-note">
