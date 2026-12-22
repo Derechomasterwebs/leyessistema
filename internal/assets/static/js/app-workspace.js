@@ -289,8 +289,36 @@
       }
       if (fr.ok) {
         const fd = await fr.json();
-        state.follows = new Set((fd.follows || []).map((f) => f.idBoe));
+        state.follows = new Set((fd.follows || []).map((f) => String(f.idBoe || "").toUpperCase()).filter(Boolean));
         syncFollowButtonUI();
+        const followIds = [...state.follows];
+        if (followIds.length > 0 && window.LEX_PWA) {
+          const syncKey = "lex_push_synced_" + followIds.slice().sort().join(",");
+          if ("Notification" in window && Notification.permission === "granted" && sessionStorage.getItem(syncKey) !== "1") {
+            if (typeof window.LEX_PWA.syncExistingPushForLaws === "function") {
+              window.LEX_PWA.syncExistingPushForLaws(followIds).then((n) => {
+                if (n > 0) sessionStorage.setItem(syncKey, "1");
+              }).catch(() => {});
+            }
+          } else if ("Notification" in window && "PushManager" in window && Notification.permission === "default" && sessionStorage.getItem("lex_push_prompted_v1") !== "1") {
+            sessionStorage.setItem("lex_push_prompted_v1", "1");
+            const n = followIds.length;
+            showSubtleToast(
+              `🔔 Sigues <strong>${n} ${n === 1 ? "ley" : "leyes"}</strong> en tu cuenta. ¿Activar también avisos Push en este dispositivo?`,
+              {
+                label: "Activar avisos",
+                onClick: async () => {
+                  if (typeof window.LEX_PWA.enablePushForLaws !== "function") return;
+                  const res = await window.LEX_PWA.enablePushForLaws(followIds);
+                  if (res && res.ok) {
+                    sessionStorage.setItem(syncKey, "1");
+                    showSubtleToast(`✅ Avisos Push activados en este dispositivo (${res.count || n} ${n === 1 ? "ley" : "leyes"}).`);
+                  }
+                },
+              },
+            );
+          }
+        }
       }
     } catch {}
   }
@@ -1393,10 +1421,14 @@
       btn.hidden = false;
     }
     const idBoe = (btn.dataset.idBoe || "").toUpperCase();
-    if (isLoggedIn() && state.follows.has(idBoe)) {
-      btn.classList.add("active");
-      btn.textContent = "🔔 Siguiendo";
-      btn.title = "Siguiendo por notificación Push y Telegram";
+    if (isLoggedIn()) {
+      const following = state.follows.has(idBoe);
+      btn.classList.toggle("active", following);
+      btn.textContent = following ? "🔔 Siguiendo" : "🔔 Seguir";
+      btn.setAttribute("aria-pressed", following ? "true" : "false");
+      btn.title = following
+        ? "Siguiendo en tu cuenta (Telegram y Push)"
+        : "Seguir cambios de esta ley";
     }
   }
 
@@ -1680,6 +1712,7 @@
     navigate: navigateInPlace,
     openAccount: () => togglePopover("account"),
     openBookmarks: () => togglePopover("bookmarks"),
+    isFollowing: (idBoe) => isLoggedIn() && state.follows.has(String(idBoe || "").toUpperCase()),
     startPDF: startPDFJob,
   };
 

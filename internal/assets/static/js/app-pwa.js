@@ -194,12 +194,72 @@
     return Uint8Array.from([...rawData].map((ch) => ch.charCodeAt(0)));
   }
 
+  async function ensurePushSubscription(reg) {
+    let sub = await reg.pushManager.getSubscription().catch(() => null);
+    if (!sub) {
+      const keyResp = await fetch("/api/v1/push/vapid-key");
+      if (!keyResp.ok) throw new Error("No se pudo obtener la clave VAPID");
+      const { publicKey } = await keyResp.json();
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(publicKey),
+      });
+    }
+    return sub;
+  }
+
+  async function subscribeEndpointToLaws(sub, lawIds) {
+    const subJSON = sub.toJSON();
+    const p256dh = (subJSON.keys && subJSON.keys.p256dh) || "";
+    const auth = (subJSON.keys && subJSON.keys.auth) || "";
+    let okCount = 0;
+    for (const rawId of lawIds) {
+      const idBoe = String(rawId || "").toUpperCase();
+      if (!idBoe) continue;
+      const resp = await fetch("/api/v1/push/subscribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ endpoint: sub.endpoint, p256dh, auth, idBoe }),
+      }).catch(() => null);
+      if (resp && resp.ok) okCount++;
+    }
+    return okCount;
+  }
+
+  async function enablePushForLaws(lawIds) {
+    if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+      return { ok: false, reason: "unsupported" };
+    }
+    const perm = Notification.permission === "granted"
+      ? "granted"
+      : await Notification.requestPermission();
+    if (perm !== "granted") {
+      return { ok: false, reason: "denied" };
+    }
+    const reg = await navigator.serviceWorker.ready.catch(() => null);
+    if (!reg) return { ok: false, reason: "no-sw" };
+    const sub = await ensurePushSubscription(reg);
+    const count = await subscribeEndpointToLaws(sub, lawIds || []);
+    return { ok: true, count };
+  }
+
+  async function syncExistingPushForLaws(lawIds) {
+    if (!Array.isArray(lawIds) || !lawIds.length) return 0;
+    if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) return 0;
+    if (Notification.permission !== "granted") return 0;
+    const reg = await navigator.serviceWorker.ready.catch(() => null);
+    if (!reg) return 0;
+    const sub = await ensurePushSubscription(reg).catch(() => null);
+    if (!sub) return 0;
+    return subscribeEndpointToLaws(sub, lawIds);
+  }
+
   async function initPushLawButton() {
     const btn = document.getElementById("btn-push-law");
     if (!btn || !("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
       return;
     }
-    const idBoe = btn.dataset.idBoe;
+    const idBoe = (btn.dataset.idBoe || "").toUpperCase();
     if (!idBoe) return;
     btn.hidden = false;
 
@@ -209,6 +269,14 @@
       btn.setAttribute("aria-pressed", following ? "true" : "false");
     };
 
+    const isAccountFollowing = () => Boolean(
+      window.LEX_WORKSPACE && typeof window.LEX_WORKSPACE.isFollowing === "function" && window.LEX_WORKSPACE.isFollowing(idBoe)
+    );
+
+    if (isAccountFollowing()) {
+      setUI(true);
+    }
+
     const reg = await navigator.serviceWorker.ready.catch(() => null);
     if (!reg) return;
 
@@ -217,53 +285,45 @@
       const resp = await fetch(`/api/v1/push/status?endpoint=${encodeURIComponent(sub.endpoint)}&idBoe=${encodeURIComponent(idBoe)}`).catch(() => null);
       if (resp && resp.ok) {
         const data = await resp.json().catch(() => ({}));
-        setUI(Boolean(data.following));
+        setUI(Boolean(data.following) || isAccountFollowing());
+      } else if (isAccountFollowing()) {
+        setUI(true);
       }
+    } else if (isAccountFollowing()) {
+      setUI(true);
     }
 
     btn.onclick = async () => {
       try {
-        const currentlyFollowing = btn.classList.contains("active");
+        const currentlyFollowing = btn.classList.contains("active") || isAccountFollowing();
         sub = await reg.pushManager.getSubscription().catch(() => null);
 
-        if (currentlyFollowing && sub) {
-          await fetch("/api/v1/push/unsubscribe", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ endpoint: sub.endpoint, idBoe }),
-          });
+        if (currentlyFollowing) {
+          if (sub) {
+            await fetch("/api/v1/push/unsubscribe", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ endpoint: sub.endpoint, idBoe }),
+            }).catch(() => {});
+          }
           setUI(false);
           return;
         }
 
         const perm = await Notification.requestPermission();
         if (perm !== "granted") {
-          alert("Activa las notificaciones en tu navegador para seguir los cambios de esta ley.");
+          if (!isAccountFollowing()) {
+            alert("Activa las notificaciones en tu navegador para seguir los cambios de esta ley.");
+          }
           return;
         }
-        if (!sub) {
-          const keyResp = await fetch("/api/v1/push/vapid-key");
-          if (!keyResp.ok) throw new Error("No se pudo obtener la clave VAPID");
-          const { publicKey } = await keyResp.json();
-          sub = await reg.pushManager.subscribe({
-            userVisibleOnly: true,
-            applicationServerKey: urlBase64ToUint8Array(publicKey),
-          });
-        }
-        const subJSON = sub.toJSON();
-        const saveResp = await fetch("/api/v1/push/subscribe", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            endpoint: sub.endpoint,
-            p256dh: (subJSON.keys && subJSON.keys.p256dh) || "",
-            auth: (subJSON.keys && subJSON.keys.auth) || "",
-            idBoe,
-          }),
-        });
-        if (saveResp.ok) setUI(true);
+        sub = await ensurePushSubscription(reg);
+        const count = await subscribeEndpointToLaws(sub, [idBoe]);
+        if (count > 0) setUI(true);
       } catch (err) {
-        alert("No se pudo activar la notificación para esta ley.");
+        if (!isAccountFollowing()) {
+          alert("No se pudo activar la notificación para esta ley.");
+        }
       }
     };
   }
@@ -274,7 +334,16 @@
     initPushLawButton();
   }
 
-  window.LEX_PWA = { isStandalone, isFavorite, getFavorites, toggleFavorite, syncNow, reinit: reinitPWA };
+  window.LEX_PWA = {
+    isStandalone,
+    isFavorite,
+    getFavorites,
+    toggleFavorite,
+    syncNow,
+    enablePushForLaws,
+    syncExistingPushForLaws,
+    reinit: reinitPWA,
+  };
 
   document.addEventListener("DOMContentLoaded", () => {
     registerSW();
