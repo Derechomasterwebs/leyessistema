@@ -84,6 +84,7 @@
         <input type="date" id="case-date-input" class="date-input" value="{{.CaseDate}}" aria-label="Fecha del caso">
       </label>
       <button type="button" id="btn-clear-date" class="icon-btn" {{if not .CaseDate}}hidden{{end}} title="Volver a fecha actual">✕</button>
+      <a href="/plazos" class="nav-pill">Plazos</a>
       <a href="/tablon" class="nav-pill">Tablón</a>
       <a href="/novedades" class="nav-pill">Novedades{{if gt .NovedadesCount 0}} <span class="badge">{{.NovedadesCount}}</span>{{end}}</a>
       <button type="button" id="btn-theme" class="icon-btn" aria-label="Cambiar tema claro u oscuro">◐</button>

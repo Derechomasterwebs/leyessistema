@@ -249,6 +249,60 @@
   </table>
 </div>
 
+<h2>Calculadora de Plazos (módulo aislado)</h2>
+<div class="articulo-card" style="margin-bottom:24px;">
+  <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:12px;">
+    <div style="font-size:0.86rem;">
+      Estado: <strong>{{if .PlazosEnabled}}activo{{else}}desactivado{{end}}</strong> ·
+      Sumarios BOE revisados: <strong>{{.PlazosStats.TotalRevisados}}</strong> (ok: {{.PlazosStats.TotalOK}}, 404: {{.PlazosStats.Total404}}, errores: {{.PlazosStats.TotalErrores}})
+      {{if .PlazosStats.UltimoCheck}} · Último chequeo: <code>{{.PlazosStats.UltimoCheck}}</code>{{end}}
+    </div>
+    <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+      <form method="post" action="/admin/plazos/scan">
+        <button type="submit" class="nav-pill">🔍 Buscar ahora (máx. 10 sumarios)</button>
+      </form>
+      <a href="/plazos" target="_blank" rel="noopener noreferrer" class="art-btn">Abrir /plazos ↗</a>
+    </div>
+  </div>
+  <form method="post" action="/admin/plazos/import" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:14px;">
+    <input type="text" name="boe_id" class="filter-input" placeholder="Importar BOE-A-2026-23826" style="max-width:260px;" required>
+    <button type="submit" class="art-btn">Importar BOE-ID</button>
+  </form>
+  <div style="overflow-x:auto;">
+    <table style="width:100%;border-collapse:collapse;font-size:0.82rem;">
+      <thead>
+        <tr style="text-align:left;border-bottom:1px solid var(--border);">
+          <th style="padding:5px;">Año</th><th style="padding:5px;">Tipo</th><th style="padding:5px;">BOE-ID</th>
+          <th style="padding:5px;">Estado</th><th style="padding:5px;">Días</th><th style="padding:5px;">Validación</th><th style="padding:5px;">Acción</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .PlazosCalendars}}
+        <tr style="border-bottom:1px solid var(--border);">
+          <td style="padding:5px;"><strong>{{.Year}}</strong></td>
+          <td style="padding:5px;"><code>{{.Tipo}}</code></td>
+          <td style="padding:5px;"><a href="{{.URLBOE}}" target="_blank" rel="noopener noreferrer" style="color:var(--primary);">{{.BOEID}}</a></td>
+          <td style="padding:5px;"><span class="tag {{if eq .Estado "activo"}}vigente{{else}}vacatio{{end}}">{{.Estado}}</span></td>
+          <td style="padding:5px;">{{.TotalDias}}</td>
+          <td style="padding:5px;">{{.ResumenValidacion}}</td>
+          <td style="padding:5px;">
+            {{if ne .Estado "activo"}}
+            <form method="post" action="/admin/plazos/approve">
+              <input type="hidden" name="year" value="{{.Year}}">
+              <input type="hidden" name="tipo" value="{{.Tipo}}">
+              <button type="submit" class="art-btn">Aprobar</button>
+            </form>
+            {{else}}—{{end}}
+          </td>
+        </tr>
+        {{else}}
+        <tr><td colspan="7" style="padding:8px;color:var(--text-muted);">Aún no hay calendarios BOE importados.</td></tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+</div>
+
 <h2>Últimas ejecuciones (<code>sync_runs</code>)</h2>
 <div style="overflow-x:auto;">
   <table style="width:100%;border-collapse:collapse;font-size:0.84rem;">
