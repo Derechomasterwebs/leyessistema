@@ -1,0 +1,182 @@
+{{define "sidebar"}}
+<div class="sidebar-section-title">Secciones</div>
+<a href="/" class="toc-link">Inicio y buscador</a>
+<a href="/plazos" class="toc-link active">Calculadora de plazos</a>
+<a href="/tablon" class="toc-link">Tablón de cambios</a>
+<a href="/novedades" class="toc-link">Novedades (30 días)</a>
+
+<div class="sidebar-section-title" style="margin-top:18px;">Calendarios BOE</div>
+<div class="plazos-sidebar-status">
+  {{if .Calendars}}
+    {{range .Calendars}}
+      <div class="plazos-cal-chip">
+        <span class="tag {{if eq .Estado "activo"}}vigente{{else}}vacatio{{end}}">{{.Year}}</span>
+        <a href="{{.URLBOE}}" target="_blank" rel="noopener noreferrer" title="{{.Titulo}}">{{.BOEID}}</a>
+      </div>
+    {{end}}
+  {{else}}
+    <p style="font-size:0.78rem;color:var(--text-muted);margin:0;">Aún no hay calendarios BOE cargados. Se seguirán excluyendo fines de semana, agosto y 24 dic–6 ene.</p>
+  {{end}}
+</div>
+
+<div class="sidebar-section-title" style="margin-top:18px;">Fuentes oficiales</div>
+<a href="https://sedejudicial.justicia.es/calendario-de-dias-inhabiles" target="_blank" rel="noopener noreferrer" class="toc-link">Sede Judicial Electrónica ↗</a>
+<a href="https://administracion.gob.es/informacion/calendarios/dias-inhabiles" target="_blank" rel="noopener noreferrer" class="toc-link">Punto de Acceso General ↗</a>
+{{end}}
+
+{{define "content"}}
+<link rel="stylesheet" href="/static/css/plazos.css?v={{.Version}}">
+
+<header class="norma-header">
+  <h1 class="norma-title">Calculadora de Plazos Procesales</h1>
+  <p style="margin:0;color:var(--text-muted);">Cómputo judicial transparente día a día (LOPJ arts. 182–185 · LO 14/2022 · LEC arts. 130, 133 y 135.5) y vía administrativa (Ley 39/2015) como extra.</p>
+</header>
+
+<div class="plazos-disclaimer" role="note">
+  <strong>⚠ Aviso de no garantías:</strong> Herramienta meramente orientativa, sin garantías ni valor jurídico vinculante.
+  Comprueba siempre los <strong>festivos locales</strong> de la sede judicial, posibles acuerdos de habilitación, incidencias de LexNET y la publicación oficial en el BOE antes de presentar cualquier escrito.
+</div>
+
+{{if not .Enabled}}
+<div class="articulo-card">
+  <p style="margin:0;">El módulo de calculadora de plazos está desactivado temporalmente desde administración. El resto del portal funciona con normalidad.</p>
+</div>
+{{else}}
+
+<section class="articulo-card plazos-form-card">
+  <form id="plazos-form" autocomplete="off">
+    <div class="plazos-orders" role="radiogroup" aria-label="Orden jurisdiccional">
+      <button type="button" class="plazos-order-btn{{if eq .InitOrden "civil"}} active{{end}}" data-orden="civil">Civil (LEC)</button>
+      <button type="button" class="plazos-order-btn{{if eq .InitOrden "social"}} active{{end}}" data-orden="social">Social (LRJS)</button>
+      <button type="button" class="plazos-order-btn{{if eq .InitOrden "contencioso"}} active{{end}}" data-orden="contencioso">Contencioso (LJCA)</button>
+      <button type="button" class="plazos-order-btn{{if eq .InitOrden "penal"}} active{{end}}" data-orden="penal">Penal (LECrim)</button>
+      <button type="button" class="plazos-order-btn plazos-order-extra{{if eq .InitOrden "administrativo"}} active{{end}}" data-orden="administrativo">Administrativo (plus)</button>
+    </div>
+    <input type="hidden" id="plazos-orden" name="orden" value="{{.InitOrden}}">
+
+    <div class="plazos-grid">
+      <label class="plazos-field">
+        <span class="plazos-label">Fecha de notificación</span>
+        <div class="plazos-inline">
+          <input type="date" id="plazos-fecha" name="fecha" class="filter-input" value="{{.InitFecha}}" required>
+          <button type="button" id="plazos-btn-hoy" class="art-btn">Hoy</button>
+        </div>
+      </label>
+
+      <label class="plazos-field">
+        <span class="plazos-label">Plazo</span>
+        <div class="plazos-inline">
+          <input type="number" id="plazos-n" name="n" class="filter-input plazos-num" min="1" max="3650" value="{{.InitN}}" required>
+          <select id="plazos-unidad" name="unidad" class="filter-input">
+            <option value="dias_habiles"{{if eq .InitUnidad "dias_habiles"}} selected{{end}}>Días hábiles</option>
+            <option value="dias_naturales"{{if eq .InitUnidad "dias_naturales"}} selected{{end}}>Días naturales</option>
+            <option value="meses"{{if eq .InitUnidad "meses"}} selected{{end}}>Meses</option>
+            <option value="anios"{{if eq .InitUnidad "anios"}} selected{{end}}>Años</option>
+          </select>
+        </div>
+        <div class="plazos-presets">
+          <button type="button" class="plazos-chip" data-n="5" data-u="dias_habiles">5 d</button>
+          <button type="button" class="plazos-chip" data-n="10" data-u="dias_habiles">10 d</button>
+          <button type="button" class="plazos-chip" data-n="15" data-u="dias_habiles">15 d</button>
+          <button type="button" class="plazos-chip" data-n="20" data-u="dias_habiles">20 d</button>
+          <button type="button" class="plazos-chip" data-n="1" data-u="meses">1 mes</button>
+        </div>
+      </label>
+
+      <label class="plazos-field">
+        <span class="plazos-label">Comunidad Autónoma de la sede</span>
+        <select id="plazos-ccaa" name="ccaa" class="filter-input">
+          <option value=""{{if eq .InitCCAA ""}} selected{{end}}>Solo ámbito nacional</option>
+          {{range .CCAAs}}
+          <option value="{{.Code}}"{{if eq $.InitCCAA .Code}} selected{{end}}>{{.Name}}</option>
+          {{end}}
+        </select>
+      </label>
+    </div>
+
+    <div class="plazos-options">
+      <label id="plazos-exc-wrap" class="plazos-check">
+        <input type="checkbox" id="plazos-exc" name="exc" value="1"{{if .InitExc}} checked{{end}}>
+        <span id="plazos-exc-label">Actuación urgente (art. 131 LEC): agosto y Navidad hábiles</span>
+      </label>
+      <label id="plazos-proc-wrap" class="plazos-check">
+        <input type="checkbox" id="plazos-proc" name="proc" value="1"{{if .InitProc}} checked{{end}}>
+        <span>Notificación vía Colegio de Procuradores (art. 151.2 LEC)</span>
+      </label>
+    </div>
+
+    <details class="plazos-local-details"{{if .InitLocal}} open{{end}}>
+      <summary>Festivos locales de la sede judicial (opcional, hasta 2 por municipio)</summary>
+      <div class="plazos-local-body">
+        <div class="plazos-inline">
+          <input type="date" id="plazos-local-picker" class="filter-input">
+          <button type="button" id="plazos-add-local" class="art-btn">+ Añadir festivo local</button>
+        </div>
+        <div id="plazos-local-tags" class="plazos-local-tags"></div>
+        <input type="hidden" id="plazos-locales" name="locales" value="{{.InitLocal}}">
+      </div>
+    </details>
+
+    <div class="plazos-actions">
+      <button type="submit" class="nav-pill active" id="plazos-submit">Calcular plazo</button>
+      <button type="button" class="art-btn" id="plazos-copy-summary" hidden>Copiar resumen</button>
+      <button type="button" class="art-btn" id="plazos-copy-link" hidden>Copiar enlace</button>
+      <span id="plazos-feedback" class="plazos-feedback"></span>
+    </div>
+  </form>
+</section>
+
+<div id="plazos-error" class="plazos-error" hidden></div>
+
+<section id="plazos-result" hidden>
+  <div class="plazos-result-cards">
+    <div class="plazos-kpi plazos-kpi-main">
+      <span class="plazos-kpi-label">Último día del plazo (hasta las 24:00)</span>
+      <strong id="res-vencimiento" class="plazos-kpi-value">—</strong>
+      <span id="res-meta-base" class="plazos-kpi-sub"></span>
+    </div>
+    <div class="plazos-kpi plazos-kpi-grace" id="res-gracia-card">
+      <span class="plazos-kpi-label">Día de gracia (art. 135.5 LEC)</span>
+      <strong id="res-gracia" class="plazos-kpi-value">—</strong>
+      <span class="plazos-kpi-sub">Presentación válida hasta las 15:00 h</span>
+    </div>
+    <div class="plazos-kpi">
+      <span class="plazos-kpi-label">Resumen del cómputo</span>
+      <div class="plazos-kpi-stats">
+        <span><strong id="res-contados">0</strong> contados</span>
+        <span><strong id="res-excluidos">0</strong> excluidos</span>
+        <span><strong id="res-totales">0</strong> totales</span>
+      </div>
+      <span id="res-fuentes" class="plazos-kpi-sub"></span>
+    </div>
+  </div>
+
+  <div id="res-avisos" class="plazos-avisos" hidden></div>
+
+  <div class="articulo-card plazos-trace-card">
+    <div class="plazos-trace-head">
+      <h2 style="margin:0;font-size:1.05rem;">Desglose transparente día a día</h2>
+      <div class="plazos-trace-filters">
+        <button type="button" class="plazos-chip active" data-filter="all">Todos</button>
+        <button type="button" class="plazos-chip" data-filter="inhabil">Solo excluidos</button>
+        <button type="button" class="plazos-chip" data-filter="cuenta">Solo contados</button>
+      </div>
+    </div>
+    <div class="plazos-table-wrap">
+      <table class="plazos-table">
+        <thead>
+          <tr>
+            <th>Fecha</th>
+            <th>Estado</th>
+            <th>Motivo / explicación</th>
+          </tr>
+        </thead>
+        <tbody id="res-dias-body"></tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<script src="/static/js/app-plazos.js?v={{.Version}}" defer></script>
+{{end}}
+{{end}}

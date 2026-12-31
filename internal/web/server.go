@@ -27,6 +27,7 @@ import (
 	"github.com/Derechomasterwebs/leyessistema/internal/db"
 	"github.com/Derechomasterwebs/leyessistema/internal/guard"
 	"github.com/Derechomasterwebs/leyessistema/internal/pdf"
+	"github.com/Derechomasterwebs/leyessistema/internal/plazos"
 	"github.com/Derechomasterwebs/leyessistema/internal/push"
 	"github.com/Derechomasterwebs/leyessistema/internal/remisiones"
 	"github.com/Derechomasterwebs/leyessistema/internal/search"
@@ -57,6 +58,7 @@ type Server struct {
 	push       *push.Service
 	ai         *ai.Service
 	tg         *telegram.Service
+	plazos     *plazos.Service
 	guard      *guard.Guard
 	stopGuard  chan struct{}
 	closeOnce  sync.Once
@@ -90,7 +92,7 @@ func NewServer(
 	}
 	pages := []string{
 		"home.html", "search.html", "norma.html",
-		"novedades.html", "tablon.html", "privacidad.html",
+		"novedades.html", "tablon.html", "plazos.html", "privacidad.html",
 		"admin_login.html", "admin.html",
 	}
 	tmpls := make(map[string]*template.Template, len(pages))
@@ -241,10 +243,18 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/jobs/{job}", s.requireAdmin(s.handleAdminTriggerJob))
 	mux.HandleFunc("POST /admin/config", s.requireAdmin(s.handleAdminSaveConfig))
 	mux.HandleFunc("POST /admin/ai/users", s.requireAdmin(s.handleAdminAIUserAction))
+	mux.HandleFunc("POST /admin/plazos/scan", s.requireAdmin(s.withPlazosIsolation(s.handleAdminPlazosScan)))
+	mux.HandleFunc("POST /admin/plazos/import", s.requireAdmin(s.withPlazosIsolation(s.handleAdminPlazosImport)))
+	mux.HandleFunc("POST /admin/plazos/approve", s.requireAdmin(s.withPlazosIsolation(s.handleAdminPlazosApprove)))
+
+	// Isolated deadline calculator API
+	mux.HandleFunc("GET /api/v1/plazos/calcular", s.withPlazosIsolation(s.handleAPIPlazosCalcular))
+	mux.HandleFunc("GET /api/v1/plazos/calendarios", s.withPlazosIsolation(s.handleAPIPlazosCalendarios))
 
 	// SSR pages
 	mux.HandleFunc("GET /novedades", s.handleNovedadesPage)
 	mux.HandleFunc("GET /tablon", s.handleTablonPage)
+	mux.HandleFunc("GET /plazos", s.withPlazosIsolation(s.handlePlazosPage))
 	mux.HandleFunc("GET /privacidad", s.handlePrivacidadPage)
 	mux.HandleFunc("GET /buscar", s.handleSearchPage)
 	mux.HandleFunc("GET /l/", s.handleNormaDispatch)

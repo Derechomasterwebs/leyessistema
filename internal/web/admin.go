@@ -150,6 +150,14 @@ func (s *Server) handleAdminDashboard(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	plazosEnabled := s.plazos != nil && s.plazos.IsEnabled(ctx)
+	var plazosCalendars any
+	var plazosStats any
+	if s.plazos != nil {
+		plazosCalendars, _ = s.plazos.ListCalendars(ctx)
+		plazosStats = s.plazos.GetScanStats(ctx)
+	}
+
 	bv := s.newBaseView(r, "Panel Admin — leyesserver", "Administración del servidor legislativo.", "/admin", true)
 	s.render(w, "admin.html", struct {
 		baseView
@@ -168,23 +176,29 @@ func (s *Server) handleAdminDashboard(w http.ResponseWriter, r *http.Request) {
 		Stats           any
 		Guard           any
 		Runs            []runRow
+		PlazosEnabled   bool
+		PlazosStats     any
+		PlazosCalendars any
 	}{
-		baseView:       bv,
-		SessionExpires: info.ExpiresAt.Local().Format("02/01/2006 15:04"),
-		PDFReady:       s.pdf.Available(),
-		GroqReady:      s.cfg.GroqAPIKey != "",
-		GroqMasked:     groqMasked,
-		GeminiReady:    s.cfg.GeminiAPIKey != "",
-		GeminiMasked:   geminiMasked,
-		TelegramReady:  s.cfg.TelegramBotToken != "",
-		TelegramMasked: tgTokenMasked,
-		AIUsers:        aiUsers,
-		AIStatusFilter: r.URL.Query().Get("ai_status"),
-		Cfg:            s.cfg,
-		Flash:          r.URL.Query().Get("msg"),
-		Stats:          stats,
-		Guard:          s.guard.Snapshot(),
-		Runs:           runs,
+		baseView:        bv,
+		SessionExpires:  info.ExpiresAt.Local().Format("02/01/2006 15:04"),
+		PDFReady:        s.pdf.Available(),
+		GroqReady:       s.cfg.GroqAPIKey != "",
+		GroqMasked:      groqMasked,
+		GeminiReady:     s.cfg.GeminiAPIKey != "",
+		GeminiMasked:    geminiMasked,
+		TelegramReady:   s.cfg.TelegramBotToken != "",
+		TelegramMasked:  tgTokenMasked,
+		AIUsers:         aiUsers,
+		AIStatusFilter:  r.URL.Query().Get("ai_status"),
+		Cfg:             s.cfg,
+		Flash:           r.URL.Query().Get("msg"),
+		Stats:           stats,
+		Guard:           s.guard.Snapshot(),
+		Runs:            runs,
+		PlazosEnabled:   plazosEnabled,
+		PlazosStats:     plazosStats,
+		PlazosCalendars: plazosCalendars,
 	}, http.StatusOK)
 }
 

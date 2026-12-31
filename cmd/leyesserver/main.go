@@ -22,6 +22,7 @@ import (
 	"github.com/Derechomasterwebs/leyessistema/internal/cronicas"
 	"github.com/Derechomasterwebs/leyessistema/internal/db"
 	"github.com/Derechomasterwebs/leyessistema/internal/pdf"
+	"github.com/Derechomasterwebs/leyessistema/internal/plazos"
 	"github.com/Derechomasterwebs/leyessistema/internal/push"
 	"github.com/Derechomasterwebs/leyessistema/internal/remisiones"
 	"github.com/Derechomasterwebs/leyessistema/internal/search"
@@ -135,6 +136,9 @@ func cmdServe(args []string) {
 		log.Fatalf("error iniciando servidor web: %v", err)
 	}
 
+	plazosSvc := plazos.NewService(database, boeClient)
+	srv.SetPlazosService(plazosSvc)
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -143,6 +147,43 @@ func cmdServe(args []string) {
 	if cfg.EnableScheduler && cfg.SyncInterval > 0 {
 		go runScheduler(ctx, cfg, database, authStore, syncEng, remSvc, aliasSvc, pdfSvc, tgSvc, srv)
 	}
+	go func() {
+		defer func() {
+			if rec := recover(); rec != nil {
+				log.Printf("[plazos] panic recuperado en scanner horario: %v", rec)
+			}
+		}()
+		// Brief startup delay so the HTTP server is up immediately.
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(15 * time.Second):
+		}
+		if srv.AllowBackgroundSync() {
+			if checked, found, err := plazosSvc.ScanStep(ctx, time.Now()); err != nil {
+				log.Printf("[plazos] aviso en rastreo inicial: %v", err)
+			} else if len(found) > 0 {
+				log.Printf("[plazos] rastreo inicial OK (%d revisados): %v", checked, found)
+			}
+		}
+		ticker := time.NewTicker(1 * time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if !srv.AllowBackgroundSync() {
+					continue
+				}
+				if checked, found, err := plazosSvc.ScanStep(ctx, time.Now()); err != nil {
+					log.Printf("[plazos] aviso en rastreo horario: %v", err)
+				} else if len(found) > 0 {
+					log.Printf("[plazos] rastreo horario OK (%d revisados): %v", checked, found)
+				}
+			}
+		}
+	}()
 
 	httpServer := &http.Server{
 		Addr:              cfg.ListenAddr,
